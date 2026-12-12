@@ -1,0 +1,2106 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>My First Game</title>
+<style>
+html,body{margin:0;height:100%;background:#0b0c10;overflow:hidden}
+body{display:grid;place-items:center}
+canvas{display:block;outline:none}
+#err{position:fixed;left:0;right:0;bottom:0;max-height:30%;overflow:auto;font:12px/1.4 Consolas,monospace;color:#ff8a6b;background:#000d;margin:0;padding:6px 10px;white-space:pre-wrap}
+#err:empty{display:none}
+/* touch controls (phones and tablets): a stick on the left, buttons on the right */
+#touch{position:fixed;inset:0;pointer-events:none;display:none;user-select:none;-webkit-user-select:none;touch-action:none}
+.touch #touch{display:block}
+#stick{position:absolute;left:22px;bottom:22px;width:150px;height:150px;border-radius:50%;background:#ffffff14;border:2px solid #ffffff30;pointer-events:auto;touch-action:none}
+#knob{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px 0 0 -31px;border-radius:50%;background:#ffffff40}
+.tb{position:absolute;width:74px;height:74px;border-radius:50%;background:#ffffff1c;border:2px solid #ffffff40;color:#fffc;font:bold 18px system-ui,sans-serif;display:grid;place-items:center;pointer-events:auto;touch-action:none}
+.tb.on{background:#ff6b3d88}
+#b-a{right:26px;bottom:70px;width:86px;height:86px}#b-b{right:124px;bottom:26px}#b-r{right:124px;bottom:116px;width:60px;height:60px;font-size:13px}#b-m{right:20px;top:16px;width:52px;height:52px;font-size:13px}
+/* co-op */
+#co{position:fixed;left:10px;top:10px;font:13px system-ui,sans-serif;color:#ece9e2;z-index:5}
+#co-b{background:#14161cd0;color:#ece9e2;border:1px solid #ffffff30;border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
+#co-b.live{border-color:#7ed957}
+#co-p{margin-top:6px;background:#14161cf0;border:1px solid #ffffff30;border-radius:10px;padding:12px 14px;width:min(380px,86vw);box-shadow:0 10px 30px #000a}
+#co-p[hidden]{display:none}
+#co-p h3{margin:0 0 6px;font-size:15px}#co-p p{margin:6px 0;color:#b8bcc8;line-height:1.4}
+#co-p button{background:#ff6b3d;color:#111;border:0;border-radius:7px;padding:7px 12px;font:600 13px system-ui,sans-serif;cursor:pointer;margin:4px 6px 0 0}
+#co-p button.sec{background:#2c303b;color:#ece9e2}
+#co-p input{width:100%;box-sizing:border-box;background:#0e0f13;color:#ece9e2;border:1px solid #2c303b;border-radius:6px;padding:6px;font:12px Consolas,monospace}
+#co-p ul{margin:6px 0;padding-left:18px}#co-err{color:#ff8a6b}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+<pre id="err"></pre>
+<div id="co"><button id="co-b" title="Play together">👥 Co-op</button><div id="co-p" hidden></div></div>
+<div id="touch"><div id="stick"><div id="knob"></div></div><div class="tb" id="b-a" data-k="z">A</div><div class="tb" id="b-b" data-k="j">⚔</div><div class="tb" id="b-r" data-k="Shift">roll</div><div class="tb" id="b-m" data-k="Escape">☰</div></div>
+<script>
+/* Touch controls: they press the same keys as a keyboard, so the engine needs nothing special. Shown on
+   touch screens only (and hidden again if a keyboard is used). */
+(() => {
+  const key = (type, k) => dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true }));
+  const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  if (isTouch) document.documentElement.classList.add('touch');
+  addEventListener('keydown', e => { if (e.isTrusted) document.documentElement.classList.remove('touch'); });
+  for (const b of document.querySelectorAll('.tb')) {
+    b.addEventListener('pointerdown', e => { e.preventDefault(); b.classList.add('on'); key('keydown', b.dataset.k); });
+    const up = () => { if (!b.classList.contains('on')) return; b.classList.remove('on'); key('keyup', b.dataset.k); };
+    b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
+  }
+  // the stick holds arrow keys down, 8 ways
+  const st = document.getElementById('stick'), knob = document.getElementById('knob'), held = new Set();
+  let id = null;
+  const set = want => {
+    for (const k of held) if (!want.has(k)) { held.delete(k); key('keyup', k); }
+    for (const k of want) if (!held.has(k)) { held.add(k); key('keydown', k); }
+  };
+  const move = e => {
+    const r = st.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    const d = Math.hypot(dx, dy), max = r.width / 2, k = Math.min(1, max / (d || 1));
+    knob.style.transform = `translate(${dx * k}px,${dy * k}px)`;
+    const want = new Set();
+    if (d > max * 0.28) {
+      const a = Math.atan2(dy, dx), s = Math.PI / 8;
+      if (Math.abs(a) < 3 * s) want.add('ArrowRight');
+      if (Math.abs(a) > 5 * s) want.add('ArrowLeft');
+      if (a > s && a < 7 * s) want.add('ArrowDown');
+      if (a < -s && a > -7 * s) want.add('ArrowUp');
+    }
+    set(want);
+  };
+  st.addEventListener('pointerdown', e => { e.preventDefault(); id = e.pointerId; st.setPointerCapture(id); move(e); });
+  st.addEventListener('pointermove', e => { if (e.pointerId === id) move(e); });
+  const end = e => { if (e.pointerId !== id) return; id = null; knob.style.transform = ''; set(new Set()); };
+  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', end);
+})();
+</script>
+<script>window.__GW_PROJECT__={"game":{"title":"My First Game","view":{"w":80,"h":26},"font":20,"bg":"#121a14","start":{"map":"camp","x":13,"y":12},"party":["hero"],"gold":10,"movement":"omni","moveSpeed":6,"perspective":{"distance":12,"height":8,"zoom":1,"grid":true,"fog":20,"ground":"#3e5b30"},"scripts":["scripts/main.js"]},"data":{"tiles":[{"id":"grass","name":"Grass","ch":" ","fg":"#5f8a45","bg":"#3e5b30"},{"id":"tuft","name":"Grass tuft","ch":"\"","fg":"#6f9a52","bg":"#3e5b30"},{"id":"dark","name":"Forest floor","ch":" ","fg":"#4d6e3a","bg":"#30482a"},{"id":"leaves","name":"Leaf litter","ch":",","fg":"#6b5a2e","bg":"#30482a"},{"id":"path","name":"Path","ch":"·","fg":"#9a845a","bg":"#6b5a3e"},{"id":"flower","name":"Flowers","ch":"*","fg":"#f0c95a","bg":"#3e5b30"},{"id":"water","name":"Water","ch":"≈","fg":"#74b4d8","bg":"#2b5a7a","solid":true},{"id":"pine","name":"Pine","ch":"♠","fg":"#2f7a46","solid":true,"art":["  ▲  "," ▲▲▲ ","▲▲▲▲▲"," ▲▲▲ ","▲▲▲▲▲","  █  "]},{"id":"oak","name":"Oak","ch":"♣","fg":"#3b8a4c","solid":true,"art":[" ▄███▄ ","███████","▀█████▀","  ▀█▀  ","   █   "]},{"id":"rock","name":"Rock","ch":"●","fg":"#8d939b","solid":true,"art":["▄█▄"]},{"id":"fence","name":"Fence","ch":"╫","fg":"#9a7a50","height":0.8,"solid":true},{"id":"stump","name":"Stump","ch":"▬","fg":"#7a5a3a","height":0.35,"solid":true},{"id":"tile_13","name":"New tile","ch":"#","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_14","name":"New tile","ch":"#","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_15","name":"New tile","ch":"#","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_16","name":"New tile","ch":"#","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_17","name":"New tile","ch":"#","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_g","name":"New g","ch":"g","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_3","name":"New 3","ch":"3","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_x","name":"New x","ch":"x","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_21","name":"New !","ch":"!","fg":"#ece9e2","bg":null,"solid":false},{"id":"tile_d","name":"New d","ch":"d","fg":"#ece9e2","bg":null,"solid":false}],"actors":[{"id":"hero","name":"Wren","figure":"hero","ch":"@","fg":"#ff6b3d","hp":30,"atk":6,"def":1},{"id":"actor2","name":"New actor","ch":"@","fg":"#ece9e2","hp":20,"atk":6,"def":2}],"items":[{"id":"potion","name":"Potion","desc":"Restores 15 HP.","heal":15,"price":8},{"id":"ember","name":"Warm ember","desc":"Still glowing. The Keeper will want this.","key":true}],"enemies":[{"id":"husk","name":"Husk","hp":14,"atk":5,"def":0,"gold":3,"exp":4,"figure":"husk","speed":2.2,"sight":6.5,"reach":1.1,"windup":0.45,"cooldown":1.1},{"id":"brute","name":"Husk Brute","hp":36,"atk":8,"def":2,"gold":12,"exp":12,"figure":"husk","scale":1.35,"color":"#4a1010","speed":1.7,"sight":7,"reach":1.4,"windup":0.75,"cooldown":1.5}],"objects":[],"figures":[{"id":"hero","name":"Hero","color":"#1b1b1d","head":"#f1ede6","thick":0.06,"height":1.5,"w":6,"h":4,"weapon":{"len":2.2,"color":"#8a8f9c"},"anims":{"idle":{"fps":2.5,"loop":true,"frames":[{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.891592653589793,"handL":-0.25,"elbowR":2.391592653589793,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}},{"fig":{"x":3,"y":4.44,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.7615926535897932,"handL":-0.25,"elbowR":2.521592653589793,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}}]},"walk":{"fps":8,"loop":true,"frames":[{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.491592653589793,"handL":-0.25,"elbowR":2.791592653589793,"handR":0.25,"kneeL":2.0707963267948966,"footL":-0.35,"kneeR":1.0207963267948965,"footR":0.05}}},{"fig":{"x":3,"y":4.17,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.8415926535897933,"handL":-0.25,"elbowR":2.441592653589793,"handR":0.25,"kneeL":1.6207963267948966,"footL":-0.05,"kneeR":1.4707963267948965,"footR":0.45}}},{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":2.791592653589793,"handL":-0.25,"elbowR":3.491592653589793,"handR":0.25,"kneeL":1.0207963267948965,"footL":0.05,"kneeR":2.0707963267948966,"footR":-0.35}}},{"fig":{"x":3,"y":4.17,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.8415926535897933,"handL":-0.25,"elbowR":2.441592653589793,"handR":0.25,"kneeL":1.4707963267948965,"footL":0.45,"kneeR":1.6207963267948966,"footR":-0.05}}}]},"attack":{"fps":14,"loop":false,"frames":[{"fig":{"x":2.85,"y":4.5200000000000005,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":2.7707963267948967,"handL":-0.25,"elbowR":-0.7292036732051033,"handR":-0.5,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0707963267948966,"footR":0.18}}},{"fig":{"x":3.1,"y":4.57,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.4207963267948966,"head":0,"elbowL":3.3707963267948964,"handL":-0.25,"elbowR":0.5707963267948966,"handR":0.2,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0207963267948965,"footR":0.18}}},{"fig":{"x":3.35,"y":4.62,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2707963267948965,"head":0,"elbowL":3.7707963267948967,"handL":-0.25,"elbowR":1.6207963267948966,"handR":0.1,"kneeL":2.1207963267948964,"footL":-0.18,"kneeR":0.9207963267948965,"footR":0.18}}},{"fig":{"x":3.25,"y":4.5200000000000005,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.3707963267948966,"head":0,"elbowL":3.4707963267948965,"handL":-0.25,"elbowR":2.3707963267948964,"handR":0.35,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0707963267948966,"footR":0.18}}}],"hit":2},"hurt":{"fps":8,"loop":false,"frames":[{"fig":{"x":2.75,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.9207963267948966,"head":0,"elbowL":4.370796326794896,"handL":-0.4,"elbowR":3.9707963267948965,"handR":-0.4,"kneeL":1.8707963267948966,"footL":-0.18,"kneeR":1.2707963267948965,"footR":0.18}}}]},"dodge":{"fps":12,"loop":false,"frames":[{"fig":{"x":3,"y":5.220000000000001,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.8707963267948966,"head":0,"elbowL":1.9415926535897932,"handL":-0.25,"elbowR":1.541592653589793,"handR":0.25,"kneeL":0.9707963267948966,"footL":1.4,"kneeR":0.3707963267948966,"footR":1.6}}},{"fig":{"x":3.2,"y":5.720000000000001,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.47079632679489647,"head":0,"elbowL":1.6415926535897931,"handL":-0.25,"elbowR":1.341592653589793,"handR":0.25,"kneeL":0.6707963267948965,"footL":1.8,"kneeR":0.17079632679489665,"footR":1.9}}},{"fig":{"x":3.1,"y":4.82,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.1707963267948966,"head":0,"elbowL":3.891592653589793,"handL":-0.25,"elbowR":2.391592653589793,"handR":0.25,"kneeL":1.7707963267948965,"footL":0.3,"kneeR":0.8707963267948966,"footR":0.8}}}]},"die":{"fps":6,"loop":false,"frames":[{"fig":{"x":2.8,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.9707963267948965,"head":0,"elbowL":4.370796326794896,"handL":-0.25,"elbowR":3.9707963267948965,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}},{"fig":{"x":2.6,"y":5.62,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-2.5707963267948966,"head":0,"elbowL":4.170796326794896,"handL":-0.25,"elbowR":3.5707963267948966,"handR":0.25,"kneeL":1.6707963267948966,"footL":0.8,"kneeR":0.9707963267948966,"footR":0.18}}},{"fig":{"x":3.6,"y":7.12,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":3.141592653589793,"head":0,"elbowL":5.141592653589793,"handL":-0.25,"elbowR":0.8415926535897933,"handR":0.3,"kneeL":-0.1,"footL":0.2,"kneeR":0.2,"footR":0}}}]}}},{"id":"villager","name":"Villager","color":"#26262b","head":"#e9dcc6","thick":0.06,"height":1.45,"w":6,"h":4,"weapon":null,"anims":{"idle":{"fps":2.5,"loop":true,"frames":[{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.891592653589793,"handL":-0.25,"elbowR":2.391592653589793,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}},{"fig":{"x":3,"y":4.44,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.7615926535897932,"handL":-0.25,"elbowR":2.521592653589793,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}}]},"walk":{"fps":8,"loop":true,"frames":[{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.491592653589793,"handL":-0.25,"elbowR":2.791592653589793,"handR":0.25,"kneeL":2.0707963267948966,"footL":-0.35,"kneeR":1.0207963267948965,"footR":0.05}}},{"fig":{"x":3,"y":4.17,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.8415926535897933,"handL":-0.25,"elbowR":2.441592653589793,"handR":0.25,"kneeL":1.6207963267948966,"footL":-0.05,"kneeR":1.4707963267948965,"footR":0.45}}},{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":2.791592653589793,"handL":-0.25,"elbowR":3.491592653589793,"handR":0.25,"kneeL":1.0207963267948965,"footL":0.05,"kneeR":2.0707963267948966,"footR":-0.35}}},{"fig":{"x":3,"y":4.17,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":3.8415926535897933,"handL":-0.25,"elbowR":2.441592653589793,"handR":0.25,"kneeL":1.4707963267948965,"footL":0.45,"kneeR":1.6207963267948966,"footR":-0.05}}}]},"attack":{"fps":14,"loop":false,"frames":[{"fig":{"x":2.85,"y":4.5200000000000005,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":2.7707963267948967,"handL":-0.25,"elbowR":-0.7292036732051033,"handR":-0.5,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0707963267948966,"footR":0.18}}},{"fig":{"x":3.1,"y":4.57,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.4207963267948966,"head":0,"elbowL":3.3707963267948964,"handL":-0.25,"elbowR":0.5707963267948966,"handR":0.2,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0207963267948965,"footR":0.18}}},{"fig":{"x":3.35,"y":4.62,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2707963267948965,"head":0,"elbowL":3.7707963267948967,"handL":-0.25,"elbowR":1.6207963267948966,"handR":0.1,"kneeL":2.1207963267948964,"footL":-0.18,"kneeR":0.9207963267948965,"footR":0.18}}},{"fig":{"x":3.25,"y":4.5200000000000005,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.3707963267948966,"head":0,"elbowL":3.4707963267948965,"handL":-0.25,"elbowR":2.3707963267948964,"handR":0.35,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0707963267948966,"footR":0.18}}}],"hit":2},"hurt":{"fps":8,"loop":false,"frames":[{"fig":{"x":2.75,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.9207963267948966,"head":0,"elbowL":4.370796326794896,"handL":-0.4,"elbowR":3.9707963267948965,"handR":-0.4,"kneeL":1.8707963267948966,"footL":-0.18,"kneeR":1.2707963267948965,"footR":0.18}}}]},"dodge":{"fps":12,"loop":false,"frames":[{"fig":{"x":3,"y":5.220000000000001,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.8707963267948966,"head":0,"elbowL":1.9415926535897932,"handL":-0.25,"elbowR":1.541592653589793,"handR":0.25,"kneeL":0.9707963267948966,"footL":1.4,"kneeR":0.3707963267948966,"footR":1.6}}},{"fig":{"x":3.2,"y":5.720000000000001,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.47079632679489647,"head":0,"elbowL":1.6415926535897931,"handL":-0.25,"elbowR":1.341592653589793,"handR":0.25,"kneeL":0.6707963267948965,"footL":1.8,"kneeR":0.17079632679489665,"footR":1.9}}},{"fig":{"x":3.1,"y":4.82,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.1707963267948966,"head":0,"elbowL":3.891592653589793,"handL":-0.25,"elbowR":2.391592653589793,"handR":0.25,"kneeL":1.7707963267948965,"footL":0.3,"kneeR":0.8707963267948966,"footR":0.8}}}]},"die":{"fps":6,"loop":false,"frames":[{"fig":{"x":2.8,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.9707963267948965,"head":0,"elbowL":4.370796326794896,"handL":-0.25,"elbowR":3.9707963267948965,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}},{"fig":{"x":2.6,"y":5.62,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-2.5707963267948966,"head":0,"elbowL":4.170796326794896,"handL":-0.25,"elbowR":3.5707963267948966,"handR":0.25,"kneeL":1.6707963267948966,"footL":0.8,"kneeR":0.9707963267948966,"footR":0.18}}},{"fig":{"x":3.6,"y":7.12,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":3.141592653589793,"head":0,"elbowL":5.141592653589793,"handL":-0.25,"elbowR":0.8415926535897933,"handR":0.3,"kneeL":-0.1,"footL":0.2,"kneeR":0.2,"footR":0}}}]}}},{"id":"husk","name":"Husk","color":"#2a0f0f","head":"#b8413a","thick":0.06,"height":1.5,"w":6,"h":4,"weapon":{"len":1.4,"color":"#6b4a32"},"anims":{"idle":{"fps":2.5,"loop":true,"frames":[{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":3.891592653589793,"handL":-0.25,"elbowR":2.391592653589793,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}},{"fig":{"x":3,"y":4.44,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":3.7615926535897932,"handL":-0.25,"elbowR":2.521592653589793,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}}]},"walk":{"fps":6,"loop":true,"frames":[{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":3.491592653589793,"handL":-0.25,"elbowR":2.791592653589793,"handR":0.25,"kneeL":2.0707963267948966,"footL":-0.35,"kneeR":1.0207963267948965,"footR":0.05}}},{"fig":{"x":3,"y":4.17,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":3.8415926535897933,"handL":-0.25,"elbowR":2.441592653589793,"handR":0.25,"kneeL":1.6207963267948966,"footL":-0.05,"kneeR":1.4707963267948965,"footR":0.45}}},{"fig":{"x":3,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":2.791592653589793,"handL":-0.25,"elbowR":3.491592653589793,"handR":0.25,"kneeL":1.0207963267948965,"footL":0.05,"kneeR":2.0707963267948966,"footR":-0.35}}},{"fig":{"x":3,"y":4.17,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":3.8415926535897933,"handL":-0.25,"elbowR":2.441592653589793,"handR":0.25,"kneeL":1.4707963267948965,"footL":0.45,"kneeR":1.6207963267948966,"footR":-0.05}}}]},"attack":{"fps":14,"loop":false,"frames":[{"fig":{"x":2.85,"y":4.5200000000000005,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.2207963267948965,"head":0,"elbowL":2.4207963267948966,"handL":-0.25,"elbowR":-1.0792036732051034,"handR":-0.5,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0707963267948966,"footR":0.18}}},{"fig":{"x":3.1,"y":4.57,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.0707963267948966,"head":0,"elbowL":3.0207963267948963,"handL":-0.25,"elbowR":0.22079632679489658,"handR":0.2,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0207963267948965,"footR":0.18}}},{"fig":{"x":3.35,"y":4.62,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.9207963267948964,"head":0,"elbowL":3.4207963267948966,"handL":-0.25,"elbowR":1.2707963267948967,"handR":0.1,"kneeL":2.1207963267948964,"footL":-0.18,"kneeR":0.9207963267948965,"footR":0.18}}},{"fig":{"x":3.25,"y":4.5200000000000005,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.0207963267948965,"head":0,"elbowL":3.1207963267948964,"handL":-0.25,"elbowR":2.0207963267948963,"handR":0.35,"kneeL":2.0707963267948966,"footL":-0.18,"kneeR":1.0707963267948966,"footR":0.18}}}],"hit":2},"hurt":{"fps":8,"loop":false,"frames":[{"fig":{"x":2.75,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.5707963267948966,"head":0,"elbowL":4.020796326794897,"handL":-0.4,"elbowR":3.6207963267948964,"handR":-0.4,"kneeL":1.8707963267948966,"footL":-0.18,"kneeR":1.2707963267948965,"footR":0.18}}}]},"dodge":{"fps":12,"loop":false,"frames":[{"fig":{"x":3,"y":5.220000000000001,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.8707963267948966,"head":0,"elbowL":1.9415926535897932,"handL":-0.25,"elbowR":1.541592653589793,"handR":0.25,"kneeL":0.9707963267948966,"footL":1.4,"kneeR":0.3707963267948966,"footR":1.6}}},{"fig":{"x":3.2,"y":5.720000000000001,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-0.47079632679489647,"head":0,"elbowL":1.6415926535897931,"handL":-0.25,"elbowR":1.341592653589793,"handR":0.25,"kneeL":0.6707963267948965,"footL":1.8,"kneeR":0.17079632679489665,"footR":1.9}}},{"fig":{"x":3.1,"y":4.82,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.1707963267948966,"head":0,"elbowL":3.891592653589793,"handL":-0.25,"elbowR":2.391592653589793,"handR":0.25,"kneeL":1.7707963267948965,"footL":0.3,"kneeR":0.8707963267948966,"footR":0.8}}}]},"die":{"fps":6,"loop":false,"frames":[{"fig":{"x":2.8,"y":4.32,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-1.9707963267948965,"head":0,"elbowL":4.020796326794897,"handL":-0.25,"elbowR":3.6207963267948964,"handR":0.25,"kneeL":1.9907963267948965,"footL":-0.18,"kneeR":1.1507963267948966,"footR":0.18}}},{"fig":{"x":2.6,"y":5.62,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":-2.5707963267948966,"head":0,"elbowL":3.820796326794896,"handL":-0.25,"elbowR":3.2207963267948965,"handR":0.25,"kneeL":1.6707963267948966,"footL":0.8,"kneeR":0.9707963267948966,"footR":0.18}}},{"fig":{"x":3.6,"y":7.12,"len":{"neck":2.24,"head":1.12,"elbowL":1.28,"handL":1.28,"elbowR":1.28,"handR":1.28,"kneeL":1.76,"footL":1.76,"kneeR":1.76,"footR":1.76},"rel":{"neck":3.141592653589793,"head":0,"elbowL":5.141592653589793,"handL":-0.25,"elbowR":0.8415926535897933,"handR":0.3,"kneeL":-0.1,"footL":0.2,"kneeR":0.2,"footR":0}}}]}}}]},"maps":{"camp":{"id":"camp","name":"Ember Camp","w":26,"h":22,"legend":{".":"grass","\"":"tuft","*":"flower","=":"path","~":"water","P":"pine","O":"oak","#":"fence","r":"rock","s":"stump"},"layers":[{"name":"ground","rows":["\"........\"..==........\"...","\"...........==....\".\".....","..\".\"......\"==.......\"....","............==.......*....","\"...\"..\"..\".==....\".....\".","...\"\".......==............","...........\"==....*.......","\".....\".....==....\"...\"...","\"\"........\".==.\"...\"*\"..*.",".\"..........==.....~~~~...","............==....*~~~~*..","...........*==.....~~~~...","\".............*.....**.\"..","..*.................*..\"..","\"....*.\"..................",".*...\"...\".....\"..\"...\"...","....\"......\"..............",".\"....**....\".....*.\".*\"..","..\".....\"\".*..........\"...","..............\"....\"......","...............\".*........","..\".....\"...\"............."]},{"name":"objects","rows":["OPPPPPOPPPP    PPPOPPPPPOP","PPPOPPPPPOP    OPPPPPOPPPP","OP                      OP","PP                      PP","OP                      OP","PP                  r   PP","OP                      OP","PP   r                  PP","OP                 r    OP","PP                      PP","OP                      OP","PP                      PP","OP                      OP","PP                      PP","OP                      OP","PP  #   #               PP","OP  #####               OP","PP                  s   PP","OP                      OP","PP                      PP","OPPPPPOPPPPPOPPPPPOPPPPPOP","PPPOPPPPPOPPPPPOPPPPPOPPPP"]}],"events":[{"id":"fire","name":"Campfire","x":13,"y":14,"fg":"#ffb13d","solid":true,"trigger":"action","fps":6,"art":[" ) ","(^)","▀▀▀"],"frames":[[" ) ","(^)","▀▀▀"],[" ( ","(^)","▀▀▀"],["  )","(*)","▀▀▀"]],"pages":[{"commands":[{"text":"The fire crackles. You feel rested."},{"heal":true}]}]},{"id":"tent","name":"Tent","x":8,"y":11,"w":5,"fg":"#d9c7a0","solid":true,"trigger":"action","art":["  /\\  "," /  \\ ","/_[]_\\"],"pages":[{"commands":[{"text":"Your tent. Everything you own fits in a backpack, and you like it that way."}]}]},{"id":"keeper","name":"The Keeper","x":15,"y":13,"figure":"villager","color":"#3a2a1a","trigger":"action","pages":[{"commands":[{"text":"Ah, {player}. You're up.","speaker":"The Keeper"},{"text":"Husks have crept into the Emberwood, north up the path. Four of them, maybe more.","speaker":"The Keeper"},{"choice":["I'll clear them out","Husks?","Not today"],"speaker":"The Keeper","then":[[{"text":"Good. Z swings your blade, Shift rolls out of the way. Watch for them winding up.","speaker":"The Keeper"},{"switch":"quest"},{"give":"potion","count":2}],[{"text":"Hollow things. They used to be people. Don't let them get close.","speaker":"The Keeper"}],[{"text":"Then sit by the fire a while.","speaker":"The Keeper"}]]}]},{"when":{"switch":"quest"},"commands":[{"text":"You've put down {var:husks} of them so far. The woods are north.","speaker":"The Keeper"}]},{"when":{"var":"husks",">=":4},"commands":[{"text":"Four husks... and you found an ember in the brute? Then the woods will breathe again.","speaker":"The Keeper"},{"if":{"item":"ember"},"then":[{"take":"ember"},{"gold":40},{"give":"potion","count":2}],"else":[{"gold":20}]},{"selfSwitch":"A"}]},{"when":{"self":"A"},"commands":[{"text":"The Emberwood is quiet. Thank you, {player}.","speaker":"The Keeper"}]}]},{"id":"kid","name":"Pip","x":6,"y":13,"figure":"villager","color":"#4a3a6a","scale":0.72,"wander":3,"trigger":"action","pages":[{"commands":[{"text":"I saw one of them! It was all hunched over and it went 'hhhhh'.","speaker":"Pip"}]}]},{"id":"sign","name":"Signpost","x":14,"y":3,"fg":"#c9a46a","solid":true,"trigger":"action","art":["┌──┐","└┬─┘"," │  "],"w":4,"pages":[{"commands":[{"text":"NORTH: Emberwood.\nSomeone has scratched underneath: \"turn back\""}]}]},{"id":"to_woods","x":11,"y":0,"w":4,"ch":null,"trigger":"touch","pages":[{"commands":[{"transfer":{"map":"woods","x":16,"y":26,"dir":"up"}}]}]}]},"woods":{"id":"woods","name":"The Emberwood","w":34,"h":30,"legend":{".":"dark",",":"leaves","=":"path","P":"pine","O":"oak","r":"rock","a":"grass","▬":"stump","#":"tile_17","g":"tile_g"},"layers":[{"name":"ground","rows":["....,..,,,,,,,..,.,,....,,........",".......,..,,..,..,.....,.,.,,,.,..",".,....,,.,..,.....,,......,,,.,..,","..,.,,....,....,,,.,..,,..,....,.,",".........,......,.,,,.,.....,...,.","..,.,,,,.,,,.....,.......,,,,..,..","...,.,.,,......,.,,.,............,",",..,,,,,,,,...,....,....,.,.,.....","...,.,.,..,.,,....,...,,,,....,...","...,,,..,..,...,...........,....,.","...,...,,.,.....,,.....,......,...","...,,,,......,....,.,,....,,...,,.",".........,......,.,,.....,....,,,.",",,....,,.....,.....,.,....,,,.,.,.","......,,,,.,........,.,....,...,,.","...,...,..,..,....,.,.......,,,,..",".,..,,.,..,.....==.,,,.,,...,....,",".,,.,,..,.......==..,,........,.,.",".,..,.,..,.,....==.,......,.....,.","..,,.,..........==,...,........,..",".,...,.,.,,....,==..,.....,..,..,.",".,,.....,.,..,..==,......,,...,...",".....,.....,..,.==..,..,,...,,,,,.","..,.............==,..,..,,,...,..,","..,..,.,...,,..,==,.,...,...,,...,","....,...,,,,....==..........,.,.,.",".,..,.....,..,.,==..,,,,.,,.,..,..","......,........,==.,,,......,..,,.",",..,..........,.==....,...,..,..,,","...,......,.....==...,,.,,....,..."]},{"name":"objects","rows":["PPPOPPOOOPOPPPPOOOPOPPPPOPOOOPPOOO","OPPOOPPPPPPPOOOPPOOOOOPOOPPOPOOOPO","PO                     PP r  O  OP","OP  P                r       P OPP","PP   P                          PO","OP         ▬                    OP","PO         ▬▬              r    OO","OOr    O P  ▬           Prr   O OP","PP    O    ▬                  O PP","OP          ▬  g         P      PP","OO           g   P P            OO","PO                    P      P  PO","PP            g                 OP","PP      P       g               OO","OO        aa r         O      P PP","PO   P     aa #    O   P        PP","OP P    Pra a        P        P PO","PP    O   aaa                 O PP","PO                    P         PO","PP             O    P      O    PP","OP  P                     O     PP","PO                       P     gPO","PO          P                 P PP","OO         P                r   OP","OP       P           O          PO","PO P                      P   O OP","OO        P               O O   PP","OP                              PP","OPPPPOPOOOOPPOO    PPaPPOOPOOOOPPO","PPOPPPPPPPPPOOO    POPPPOOOOOOPPPO"]}],"events":[{"id":"husk1","name":"Husk","x":10,"y":20,"enemy":"husk","defeat":[{"var":"husks","add":1}]},{"id":"husk2","name":"Husk","x":23,"y":18,"enemy":"husk","defeat":[{"var":"husks","add":1}]},{"id":"husk3","name":"Husk","x":8,"y":11,"enemy":"husk","defeat":[{"var":"husks","add":1}]},{"id":"husk4","name":"Husk","x":25,"y":11,"enemy":"husk","defeat":[{"var":"husks","add":1}]},{"id":"brute","name":"Husk Brute","x":16,"y":7,"enemy":"brute","wander":1,"defeat":[{"give":"ember"}]},{"id":"chest","name":"Chest","x":28,"y":24,"ch":"■","fg":"#c9a46a","trigger":"action","pages":[{"commands":[{"text":"A mossy chest."},{"give":"potion"},{"selfSwitch":"A"}]},{"when":{"self":"A"},"ch":"□","commands":[{"text":"Empty."}]}]},{"id":"to_camp","x":15,"y":29,"w":4,"ch":null,"trigger":"touch","pages":[{"commands":[{"transfer":{"map":"camp","x":13,"y":1,"dir":"down"}}]}]}]}},"scripts":[{"path":"scripts/main.js","code":"// Game scripts. Every file listed in game.json \"scripts\" runs once when the game starts.\n// `game` is the engine API — see CLAUDE.md for the full reference.\n\n// A little cheer when a husk goes down.\ngame.on('defeat', (eventId, enemyId) => {\n  if (enemyId === 'husk') game.flash(`Husk down (${(game.vars.husks || 0) + 1} of 4)`);\n});\n\n// The woods' name, briefly, each time you walk in.\nlet banner = 0;\ngame.on('mapLoad', map => { banner = map.id === 'woods' ? 2.5 : 0; });\ngame.on('update', dt => { banner = Math.max(0, banner - dt); });\ngame.on('draw', scr => {\n  if (banner > 0) { const t = ' The Emberwood '; scr.text(Math.floor((scr.w - t.length) / 2), 3, t, '#ffb13d', '#14161c'); }\n});\n\n"}],"images":{}};</script>
+<script>/* Stickworks stick figures: the skeleton, poses, animation and line drawing.
+   Shared by the game runtime, the editor and Studio. No dependencies.
+
+   A rig (data/figures.json entry) looks like:
+     { id, name, color, head, thick, height, w, h, weapon: {len, color} | null,
+       anims: { idle: {fps, loop, frames: [{fig, rows?}]}, walk, attack (+ hit), hurt, dodge, die, ...any } }
+   Custom skeletons (the Pivot-style figure builder): `bones` is a list of segments, each hanging off a joint:
+     { id, parent: 'hip' | another bone's id, kind: 'line' | 'circle', len, ang, color?, thick?, fill? }
+   'hip' is the root (the orange handle). `len`/`ang` are the rest length and the angle relative to the
+   parent segment. A circle is drawn with its diameter along the segment (like the head). `fill`: null,
+   'head' (the rig's head colour), 'line' (the line colour) or a colour. Bones are drawn in list order, and a
+   parent always comes before its children. Without `bones` a rig uses the built-in human skeleton (HUMAN).
+   A pose (`fig`) is the skeleton's state: hip position {x, y} plus each limb's length and its angle relative to
+   its parent limb, in Studio units (1 unit = one letter wide; a letter is A units tall). The figure stands on
+   the bottom-centre of its w × h frame, and faces right. */
+(function (root) {
+  'use strict';
+  const A = 2;
+  const ORDER = ['neck', 'head', 'elbowL', 'handL', 'elbowR', 'handR', 'kneeL', 'footL', 'kneeR', 'footR'];
+  const PARENT = { neck: 'hip', head: 'neck', elbowL: 'neck', handL: 'elbowL', elbowR: 'neck', handR: 'elbowR', kneeL: 'hip', footL: 'kneeL', kneeR: 'hip', footR: 'kneeR' };
+  const P2 = Math.PI / 2;
+  const clone = o => JSON.parse(JSON.stringify(o));
+
+  function newFigure(W, H) {
+    const s = H * A;
+    return {
+      x: W / 2, y: s * 0.54,
+      len: { neck: s * 0.28, head: s * 0.14, elbowL: s * 0.16, handL: s * 0.16, elbowR: s * 0.16, handR: s * 0.16, kneeL: s * 0.22, footL: s * 0.22, kneeR: s * 0.22, footR: s * 0.22 },
+      rel: { neck: -P2, head: 0, elbowL: Math.PI + 0.75, handL: -0.25, elbowR: Math.PI - 0.75, handR: 0.25, kneeL: P2 + 0.42, footL: -0.18, kneeR: P2 - 0.42, footR: 0.18 }
+    };
+  }
+  // the built-in human, as bones (drawn far side first, the head last so it sits on top)
+  const REST = newFigure(6, 4);
+  const HUMAN = ['neck', 'elbowL', 'handL', 'kneeL', 'footL', 'kneeR', 'footR', 'elbowR', 'handR', 'head'].map(id =>
+    Object.assign({ id, parent: PARENT[id], kind: id === 'head' ? 'circle' : 'line', len: REST.len[id], ang: REST.rel[id] }, id === 'head' ? { fill: 'head', thick: 0.85 } : {}));
+  const bonesOf = rig => (rig && Array.isArray(rig.bones) && rig.bones.length ? rig.bones : HUMAN);
+  // the human as explicit, editable bones (the figure builder converts old rigs with this); a weapon becomes a bone
+  function humanBones(rig) {
+    const b = clone(HUMAN);
+    if (rig && rig.weapon && rig.weapon.len) b.splice(b.findIndex(x => x.id === 'handR') + 1, 0, { id: 'weapon', parent: 'handR', kind: 'line', len: +rig.weapon.len, ang: 0, color: rig.weapon.color || '#8a8f9c', thick: 0.8 });
+    return b;
+  }
+  // forward kinematics: joint positions from a pose. bones default to the human skeleton.
+  function fk(r, bones) {
+    const P = { hip: { x: r.x, y: r.y } }, abs = { hip: r.rot || 0 };
+    // bones are usually listed parent-first; a few extra passes cover any that aren't (draw order is free)
+    const list = bones || HUMAN;
+    let left = list;
+    for (let pass = 0; pass < 6 && left.length; pass++) {
+      let later = null;
+      for (const b of left) {
+        const p = b.parent || 'hip';
+        if (!P[p]) { (later || (later = [])).push(b); continue; }
+        const rel = r.rel && r.rel[b.id] != null ? r.rel[b.id] : +b.ang || 0, len = r.len && r.len[b.id] != null ? r.len[b.id] : +b.len || 0;
+        abs[b.id] = abs[p] + rel;
+        P[b.id] = { x: P[p].x + Math.cos(abs[b.id]) * len, y: P[p].y + Math.sin(abs[b.id]) * len };
+      }
+      left = later || [];
+    }
+    return { P, abs };
+  }
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const lerpAng = (a, b, t) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
+  function tweenFig(a, b, t) {
+    const o = { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), len: {}, rel: {} };
+    if (a.rot || b.rot) o.rot = lerpAng(a.rot || 0, b.rot || 0, t);
+    for (const k of new Set([...Object.keys(a.rel || {}), ...Object.keys(b.rel || {})])) {
+      const x = (a.rel || {})[k], y = (b.rel || {})[k];
+      o.rel[k] = x == null ? y : y == null ? x : lerpAng(x, y, t);
+    }
+    for (const k of new Set([...Object.keys(a.len || {}), ...Object.keys(b.len || {})])) {
+      const x = (a.len || {})[k], y = (b.len || {})[k];
+      o.len[k] = x == null ? y : y == null ? x : lerp(x, y, t);
+    }
+    return o;
+  }
+
+  /* ---------- the default rig: a full set of animations to start from ---------- */
+  // pose(base, {joint: angle, ...}, dx, dy): a copy of base with some relative angles changed and the hip moved
+  function pose(base, rel, dx = 0, dy = 0) { const f = clone(base); Object.assign(f.rel, rel); f.x += dx; f.y += dy; return f; }
+  function defaultRig(o = {}) {
+    const W = 6, H = 4, b = newFigure(W, H), L = (o.lean || 0);
+    const st = pose(b, { neck: -P2 + L });
+    const arm = a => a + P2 - L;   // an upper arm pointing at absolute angle a (0 = forward, -π/2 = up)
+    const anim = (fps, loop, figs, extra) => Object.assign({ fps, loop, frames: figs.map(fig => ({ fig })) }, extra || {});
+    const rig = {
+      id: o.id || 'figure', name: o.name || 'Figure', color: o.color || '#1b1b1d', head: o.head === undefined ? '#f1ede6' : o.head,
+      thick: o.thick || 0.06, height: o.height || 1.5, w: W, h: H,
+      weapon: o.weapon === false ? null : (o.weapon || { len: 2.2, color: '#8a8f9c' }),
+      anims: {
+        idle: anim(2.5, true, [st, pose(st, { elbowL: Math.PI + 0.62, elbowR: Math.PI - 0.62 }, 0, 0.12)]),
+        walk: anim(o.walkFps || 8, true, [
+          pose(st, { kneeR: P2 - 0.55, footR: 0.05, kneeL: P2 + 0.5, footL: -0.35, elbowR: Math.PI - 0.35, elbowL: Math.PI + 0.35 }),
+          pose(st, { kneeR: P2 - 0.1, footR: 0.45, kneeL: P2 + 0.05, footL: -0.05, elbowR: Math.PI - 0.7, elbowL: Math.PI + 0.7 }, 0, -0.15),
+          pose(st, { kneeR: P2 + 0.5, footR: -0.35, kneeL: P2 - 0.55, footL: 0.05, elbowR: Math.PI + 0.35, elbowL: Math.PI - 0.35 }),
+          pose(st, { kneeR: P2 + 0.05, footR: -0.05, kneeL: P2 - 0.1, footL: 0.45, elbowR: Math.PI - 0.7, elbowL: Math.PI + 0.7 }, 0, -0.15)
+        ]),
+        attack: anim(14, false, [
+          pose(st, { elbowR: arm(-2.3), handR: -0.5, elbowL: arm(1.2), kneeR: P2 - 0.5, kneeL: P2 + 0.5 }, -0.15, 0.2),
+          pose(st, { elbowR: arm(-1.0), handR: 0.2, elbowL: arm(1.8), neck: -P2 + L + 0.15, kneeR: P2 - 0.55, kneeL: P2 + 0.5 }, 0.1, 0.25),
+          pose(st, { elbowR: arm(0.05), handR: 0.1, elbowL: arm(2.2), neck: -P2 + L + 0.3, kneeR: P2 - 0.65, kneeL: P2 + 0.55 }, 0.35, 0.3),
+          pose(st, { elbowR: arm(0.8), handR: 0.35, elbowL: arm(1.9), neck: -P2 + L + 0.2, kneeR: P2 - 0.5, kneeL: P2 + 0.5 }, 0.25, 0.2)
+        ], { hit: 2 }),
+        hurt: anim(8, false, [pose(st, { neck: -P2 + L - 0.35, elbowR: arm(2.4), elbowL: arm(2.8), handR: -0.4, handL: -0.4, kneeR: P2 - 0.3, kneeL: P2 + 0.3 }, -0.25, 0)]),
+        dodge: anim(12, false, [
+          pose(st, { neck: -P2 + 0.7, elbowR: Math.PI - 1.6, elbowL: Math.PI - 1.2, kneeR: P2 - 1.2, footR: 1.6, kneeL: P2 - 0.6, footL: 1.4 }, 0, 0.9),
+          pose(st, { neck: -P2 + 1.1, elbowR: Math.PI - 1.8, elbowL: Math.PI - 1.5, kneeR: P2 - 1.4, footR: 1.9, kneeL: P2 - 0.9, footL: 1.8 }, 0.2, 1.4),
+          pose(st, { neck: -P2 + 0.4, kneeR: P2 - 0.7, footR: 0.8, kneeL: P2 + 0.2, footL: 0.3 }, 0.1, 0.5)
+        ]),
+        die: anim(6, false, [
+          pose(st, { neck: -P2 - 0.4, elbowR: arm(2.4), elbowL: arm(2.8) }, -0.2, 0),
+          pose(st, { neck: -P2 - 1.0, elbowR: arm(2.0), elbowL: arm(2.6), kneeR: P2 - 0.6, kneeL: P2 + 0.1, footL: 0.8 }, -0.4, 1.3),
+          pose(st, { neck: Math.PI, head: 0, elbowR: Math.PI - 2.3, handR: 0.3, elbowL: Math.PI + 2.0, kneeR: 0.2, footR: 0, kneeL: -0.1, footL: 0.2 }, 0.6, 2.8)
+        ])
+      }
+    };
+    return rig;
+  }
+  const ANIM_NAMES = ['idle', 'walk', 'attack', 'hurt', 'dodge', 'die'];
+
+  /* ---------- playing animations ---------- */
+  function animOf(rig, name) {
+    const a = rig && rig.anims && (rig.anims[name] || (name !== 'idle' && rig.anims.idle));
+    return a && Array.isArray(a.frames) && a.frames.length ? a : null;
+  }
+  function animLength(rig, name) { const a = animOf(rig, name); return a ? a.frames.length / (a.fps || 8) : 0; }
+  // The pose t seconds into an animation. smooth: blend towards the next frame (looks nicer in game).
+  function frameAt(rig, name, t, smooth = true) {
+    const a = animOf(rig, name); if (!a) return null;
+    const n = a.frames.length, fps = a.fps || 8, loop = a.loop !== false && (name === 'idle' || name === 'walk' || a.loop === true);
+    let p = Math.max(0, t) * fps;
+    if (!loop) p = Math.min(p, n - 1);
+    const i = Math.floor(p) % n, j = loop ? (i + 1) % n : Math.min(i + 1, n - 1), f = p - Math.floor(p);
+    const A0 = a.frames[i], B0 = a.frames[j];
+    const fig = smooth && A0.fig && B0.fig && i !== j ? tweenFig(A0.fig, B0.fig, f) : A0.fig;
+    return { fig, rows: A0.rows || null, index: i };
+  }
+
+  /* ---------- drawing ----------
+     map(ux, uy) -> [px, py] turns Studio units into canvas pixels. style: { color, head, lw, weapon, alpha, flash } */
+  function draw(ctx, fig, map, style = {}) {
+    if (!fig) return;
+    if (style.bones) return drawBones(ctx, fig, map, style);
+    const { P } = fk(fig);
+    const pt = j => map(P[j].x, P[j].y);
+    ctx.save();
+    ctx.globalAlpha *= style.alpha == null ? 1 : style.alpha;
+    ctx.strokeStyle = style.flash || style.color || '#1b1b1d';
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(1, style.lw || 3);
+    ctx.beginPath();
+    for (const j of ORDER) { if (j === 'head') continue; const a = pt(PARENT[j]), b = pt(j); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+    ctx.stroke();
+    if (style.weapon && style.weapon.len) {
+      const e = P.elbowR, h = P.handR, d = Math.hypot(h.x - e.x, h.y - e.y) || 1;
+      const tip = map(h.x + (h.x - e.x) / d * style.weapon.len, h.y + (h.y - e.y) / d * style.weapon.len), a = pt('handR');
+      ctx.strokeStyle = style.flash || style.weapon.color || '#8a8f9c'; ctx.lineWidth = Math.max(1, (style.lw || 3) * 0.8);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(tip[0], tip[1]); ctx.stroke();
+    }
+    const n = pt('neck'), hd = pt('head'), c = [(n[0] + hd[0]) / 2, (n[1] + hd[1]) / 2];
+    const r = Math.max(1.5, Math.hypot(hd[0] - n[0], hd[1] - n[1]) / 2);
+    ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, Math.PI * 2);
+    if (style.head) { ctx.fillStyle = style.flash || style.head; ctx.fill(); }
+    ctx.strokeStyle = style.flash || style.color || '#1b1b1d'; ctx.lineWidth = Math.max(1, (style.lw || 3) * 0.85); ctx.stroke();
+    ctx.restore();
+  }
+
+  // a custom skeleton: every segment in order, each with its own colour, thickness and fill
+  function drawBones(ctx, fig, map, style) {
+    const { P } = fk(fig, style.bones), lw = Math.max(1, style.lw || 3);
+    ctx.save();
+    ctx.globalAlpha *= style.alpha == null ? 1 : style.alpha;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const b of style.bones) {
+      const pa = P[b.parent || 'hip'], pb = P[b.id]; if (!pa || !pb) continue;
+      const a = map(pa.x, pa.y), c = map(pb.x, pb.y);
+      ctx.strokeStyle = style.flash || b.color || style.color || '#1b1b1d';
+      ctx.lineWidth = Math.max(1, lw * (b.thick != null ? +b.thick : 1));
+      ctx.beginPath();
+      if (b.kind === 'circle') {
+        const r = Math.max(1, Math.hypot(c[0] - a[0], c[1] - a[1]) / 2);
+        ctx.arc((a[0] + c[0]) / 2, (a[1] + c[1]) / 2, r, 0, Math.PI * 2);
+        const fill = b.fill === 'head' ? style.head : b.fill === 'line' ? b.color || style.color || '#1b1b1d' : b.fill;
+        if (fill) { ctx.fillStyle = style.flash || fill; ctx.fill(); }
+      } else { ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  root.Stick = { A, ORDER, PARENT, HUMAN, bonesOf, humanBones, newFigure, fk, tweenFig, lerpAng, defaultRig, ANIM_NAMES, animOf, animLength, frameAt, draw, clone };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>/* Stickworks co-op transport (window.StickNet). One host, any number of guests, star-shaped:
+   guests only talk to the host, the host talks to everyone.
+
+   StickNet.open({ host: true,  onMsg(from, msg), onPeer(id, joined) }) -> Promise<room>
+   StickNet.open({ join: roomId, onMsg(from, msg), onPeer(id, joined) }) -> Promise<room>
+   room = { id, me, role: 'host'|'guest', send(msg, to?), peers(), close() }
+
+   Room ids starting with "local-" use a BroadcastChannel (same browser, for tests and two tabs).
+   Anything else goes over WebRTC with PeerJS and its free public broker (0.peerjs.com), which only
+   introduces the players to each other; the game data then flows directly between them. */
+(function (root) {
+'use strict';
+const PEERJS = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+const rid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+
+function loadPeer() {
+  if (root.Peer) return Promise.resolve(root.Peer);
+  return new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = PEERJS; s.async = true;
+    s.onload = () => (root.Peer ? res(root.Peer) : rej(new Error('PeerJS did not load')));
+    s.onerror = () => rej(new Error('Could not load the co-op library. Is this device online?'));
+    document.head.appendChild(s);
+  });
+}
+
+/* ---------- WebRTC (PeerJS) ---------- */
+async function openPeer(o) {
+  const Peer = await loadPeer();
+  const conns = new Map();   // peer id -> DataConnection
+  const wire = c => {
+    c.on('open', () => { conns.set(c.peer, c); o.onPeer && o.onPeer(c.peer, true); });
+    c.on('data', d => { try { o.onMsg(c.peer, typeof d === 'string' ? JSON.parse(d) : d); } catch (e) { console.error(e); } });
+    const gone = () => { if (conns.delete(c.peer)) o.onPeer && o.onPeer(c.peer, false); };
+    c.on('close', gone); c.on('error', gone);
+  };
+  const want = o.host ? 'sw-' + rid(8) : undefined;
+  const peer = new Peer(want, { debug: 0 });
+  const me = await new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error('The co-op service did not answer. Try again in a moment.')), 15000);
+    peer.on('open', id => { clearTimeout(t); res(id); });
+    peer.on('error', e => { clearTimeout(t); rej(new Error(e.type === 'peer-unavailable' ? 'That room is closed (the host left or the link is old).' : 'Co-op error: ' + (e.message || e.type))); });
+  });
+  addEventListener('pagehide', () => { try { peer.destroy(); } catch {} });   // closing the tab says goodbye at once
+  if (o.host) peer.on('connection', wire);
+  else {
+    const c = peer.connect(o.join, { serialization: 'json', reliable: true });
+    wire(c);
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('Could not reach the host. Check the link, and that the host still has the game open.')), 15000);
+      c.on('open', () => { clearTimeout(t); res(); });
+      peer.on('error', e => { clearTimeout(t); rej(new Error(e.type === 'peer-unavailable' ? 'That room is closed (the host left or the link is old).' : 'Co-op error: ' + (e.message || e.type))); });
+    });
+  }
+  return {
+    id: o.host ? me : o.join, me, role: o.host ? 'host' : 'guest',
+    send(msg, to) { for (const [id, c] of conns) if ((!to || to === id) && c.open) c.send(msg); },
+    peers: () => [...conns.keys()],
+    close() { try { peer.destroy(); } catch {} conns.clear(); }
+  };
+}
+
+/* ---------- same browser (BroadcastChannel) ---------- */
+async function openLocal(o) {
+  const room = o.host ? 'local-' + rid(6) : o.join, me = o.host ? room : 'g-' + rid(6);
+  const bc = new BroadcastChannel('stickworks:' + room), peers = new Set(), seen = {};
+  const post = (to, msg) => bc.postMessage({ from: me, to, msg });
+  bc.onmessage = ({ data }) => {
+    if (!data || data.from === me || (data.to && data.to !== me)) return;
+    seen[data.from] = Date.now();
+    if (data.msg === '__hello') { if (o.host && !peers.has(data.from)) { peers.add(data.from); post(data.from, '__welcome'); o.onPeer && o.onPeer(data.from, true); } return; }
+    if (data.msg === '__welcome') { if (!peers.has(data.from)) { peers.add(data.from); o.onPeer && o.onPeer(data.from, true); } return; }
+    if (data.msg === '__bye') { if (peers.delete(data.from)) o.onPeer && o.onPeer(data.from, false); return; }
+    if (peers.has(data.from)) o.onMsg(data.from, data.msg);
+  };
+  if (!o.host) {
+    post(room, '__hello');
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('Could not reach the host.')), 5000);
+      const iv = setInterval(() => { if (peers.size) { clearInterval(iv); clearTimeout(t); res(); } else post(room, '__hello'); }, 200);
+    });
+  }
+  addEventListener('pagehide', () => post(null, '__bye'));
+  // a tab that was closed without saying goodbye: drop it after 5 quiet seconds
+  const iv = setInterval(() => { for (const id of peers) if (Date.now() - (seen[id] || 0) > 5000) { peers.delete(id); o.onPeer && o.onPeer(id, false); } }, 1000);
+  return {
+    id: room, me, role: o.host ? 'host' : 'guest',
+    send(msg, to) { for (const id of peers) if (!to || to === id) post(id, msg); },
+    peers: () => [...peers],
+    close() { clearInterval(iv); post(null, '__bye'); bc.close(); peers.clear(); }
+  };
+}
+
+root.StickNet = {
+  open(o) { return (o.local || (o.join && o.join.startsWith('local-'))) ? openLocal(o) : openPeer(o); }
+};
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>/* Stickworks runtime — plays a project made in the Stickworks editor.
+   GWRuntime.start(canvas, project, opts) where project = {game, data, maps, scripts}.
+   Needs stick.js (window.Stick) loaded first.
+
+   The world is drawn on a tilted ground plane (forced perspective, like Don't Starve or Cult of the Lamb):
+   flat tiles lie on the ground, tiles with a height, art events and stick figures stand up on it, sorted
+   by depth, and everything shrinks as it gets further away. game.json "perspective": false gives the old
+   flat top-down view. */
+(function (root) {
+'use strict';
+const FONT = '"Cascadia Mono","Consolas","JetBrains Mono","DejaVu Sans Mono",monospace';
+const UI = { ink: '#ece9e2', dim: '#9095a3', acc: '#ff6b3d', box: '#14161c', edge: '#7c8190', hp: '#7ed957', bad: '#ff6b6b', gold: '#ffe066' };
+const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+const KEYMAP = {
+  ArrowUp: 'up', w: 'up', W: 'up', ArrowDown: 'down', s: 'down', S: 'down',
+  ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right',
+  z: 'ok', Z: 'ok', Enter: 'ok', ' ': 'ok', x: 'cancel', X: 'cancel', Escape: 'cancel',
+  j: 'attack', J: 'attack', k: 'dodge', K: 'dodge', c: 'dodge', C: 'dodge', Shift: 'dodge'
+};
+const Stick = (typeof window !== 'undefined' ? window : globalThis).Stick;
+const MODES = ['grid', 'pixel', 'omni'];   // grid = cell steps, pixel = smooth 4-way, omni = smooth 8-way
+const HB = 0.34;                            // half-size of the player's hitbox in free movement, in cells
+const byId = arr => Object.fromEntries((arr || []).map(o => [o.id, o]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+
+function start(canvas, project, opts = {}) {
+  const ctx = canvas.getContext('2d');
+  const G = project.game || {};
+  const VW = (G.view && G.view.w) || 40, VH = (G.view && G.view.h) || 20;
+  const D = {
+    tiles: byId(project.data.tiles), items: byId(project.data.items),
+    actors: byId(project.data.actors), enemies: byId(project.data.enemies), figures: byId(project.data.figures)
+  };
+  /* ---------- pictures ----------
+     Every picture is a file in the project (e.g. "assets/oak.png"). project.images maps those paths to
+     data: URLs (playtest and export); anything missing is loaded from the path itself. A picture that
+     hasn't loaded yet just isn't drawn that frame. `img` can also be a list of paths: animation frames. */
+  const PPT = +G.tilePx > 0 ? +G.tilePx : 32;          // pixels per tile: a 32×64 picture stands 1 × 2 tiles
+  const IMGS = {};
+  function pic(rel) {
+    if (!rel || typeof rel !== 'string') return null;
+    let im = IMGS[rel];
+    if (!im) {
+      im = IMGS[rel] = new Image();
+      im.onerror = () => { im.bad = true; report(`Picture "${rel}" could not be loaded.`); };
+      im.src = (project.images && project.images[rel]) || rel;
+    }
+    return im.complete && im.naturalWidth && !im.bad ? im : null;
+  }
+  // the picture to show now, for an `img` that may be a list of frames played at `fps`
+  const picNow = (src, fps, t) => Array.isArray(src)
+    ? pic(src[Math.floor((t != null ? t : performance.now() / 1000) * (fps || 6)) % src.length])
+    : pic(src);
+  const imgSrc = v => Array.isArray(v) ? (v.length ? v.map(String) : null) : (typeof v === 'string' && v ? v : null);
+  function preloadAll() {
+    for (const t of Object.values(D.tiles)) [].concat(t.img || []).forEach(pic);
+    for (const k of ['actors', 'enemies']) for (const o of Object.values(D[k])) [].concat(o.img || []).forEach(pic);
+    for (const m of Object.values(project.maps || {})) {
+      [m.bgImage, m.groundImage].forEach(pic);
+      for (const e of m.events || []) { [].concat(e.img || []).forEach(pic); for (const p of e.pages || []) [].concat(p.img || []).forEach(pic); }
+    }
+    [G.bgImage].forEach(pic);
+  }
+  const DEFAULT_RIG = Stick.defaultRig({ id: '_default' });
+  const rigOf = id => (id && D.figures[id]) || DEFAULT_RIG;
+  const onError = opts.onError || (m => console.error(m));
+  let FS = opts.fontSize || G.font || 18, cw = 10, chh = 20, dpr = 1;
+  const buf = new Array(VW * VH);                 // UI + script overlay (screen cells)
+  const MW = VW + 1, MH = VH + 1;
+  const mbuf = new Array(MW * MH);                // map cells, one spare row/column for smooth scrolling
+  const SPEED = G.moveSpeed || 6;                 // cells per second (grid: one step every 1/SPEED s)
+  const PACE = +G.pace > 0 ? +G.pace : 1.3;       // combat speed: the player's swings, rolls and recovery (1 = the old, slower feel)
+  const EPACE = +G.enemyPace > 0 ? +G.enemyPace : 1.2;   // the same for enemies: chase speed, wind-up, swing, cooldown
+  const WALK_RATE = Math.max(0.6, SPEED / 4.5);   // walk cycles play faster when moving faster, so feet don't slide
+  let cam = { cx: 0, cy: 0, bx: 0, by: 0 };
+
+  /* ---------- state ---------- */
+  let S;
+  const hooks = { start: [], mapLoad: [], update: [], step: [], key: [], draw: [] };
+  const commands = {};
+  let damageFn = (a, b) => Math.max(1, a.atk - Math.floor(b.def / 2) + rand(-1, 2));
+  const uiStack = [];
+  const timers = [];
+  const held = new Set();
+  let flash = null, raf = 0, last = 0, stopped = false;
+
+  function fresh() {
+    return {
+      mapId: null, map: null, layers: [], events: [], px: 0, py: 0, fx: 0, fy: 0, dir: 'down',
+      switches: {}, vars: {}, self: {}, gold: G.gold || 0, inv: {},
+      party: (G.party || []).map(mkActor).filter(Boolean),
+      busy: false, moveCd: 0, tick: 0, pendingAuto: false,
+      face: 1, aim: { x: 0, y: 1 }, anim: { name: 'idle', t: 0 }, moving: false, killed: {},
+      cb: { act: null, t: 0, cd: 0, dcd: 0, iv: 0, hurt: 0, hit: false, dx: 0, dy: 0, dead: false }, kb: { x: 0, y: 0 }
+    };
+  }
+  function mkActor(id) {
+    const a = D.actors[id]; if (!a) return null;
+    return { id: a.id, name: a.name || a.id, ch: a.ch || '@', fg: a.fg || UI.ink, figure: a.figure, color: a.color, img: imgSrc(a.img), fps: +a.fps || 6, height: +a.height || 0, hp: a.hp || 10, mhp: a.hp || 10, atk: a.atk || 5, def: a.def || 1, lvl: 1, exp: 0 };
+  }
+
+  /* ---------- maps ---------- */
+  function loadMap(id, x, y) {
+    const m = project.maps[id];
+    if (!m) { onError(`Map "${id}" does not exist.`); return; }
+    S.mapId = id; S.map = m;
+    const legend = m.legend || {};
+    S.layers = (m.layers || []).map(L => {
+      const grid = [];
+      for (let yy = 0; yy < m.h; yy++) {
+        const row = [...((L.rows || [])[yy] || '')];
+        const r = [];
+        for (let xx = 0; xx < m.w; xx++) { const k = row[xx]; r.push(k && k !== ' ' ? D.tiles[legend[k]] || null : null); }
+        grid.push(r);
+      }
+      return {
+        name: L.name, visible: L.visible !== false && !L.zone, grid, zone: !!L.zone, stand: !!L.stand,
+        move: MODES.includes(L.move) ? L.move : null, speed: +L.speed > 0 ? +L.speed : null
+      };
+    });
+    S.events = (m.events || []).map(def => ({ def, id: def.id, x: def.x, y: def.y, fx: def.x, fy: def.y, hx: def.x, hy: def.y, face: def.face === 'left' ? -1 : 1, anim: { name: 'idle', t: Math.random() * 3 } }));
+    if (x != null) { S.px = x; S.py = y; }
+    S.fx = S.px; S.fy = S.py; S.kb = { x: 0, y: 0 }; pops = [];
+    buildLook();
+    refresh();
+    for (const ev of S.events) setupEnemy(ev);
+    camSnap = true;
+    S.pendingAuto = true;
+    emit('mapLoad', m);
+  }
+  function tileAt(x, y, layerName) {
+    if (!S.map || x < 0 || y < 0 || x >= S.map.w || y >= S.map.h) return null;
+    let t = null;
+    for (const L of S.layers) { if (layerName ? L.name === layerName : L.visible) { const v = L.grid[y][x]; if (v) t = v; } }
+    return t;
+  }
+  function solidAt(x, y) {
+    if (!S.map || x < 0 || y < 0 || x >= S.map.w || y >= S.map.h) return true;
+    for (const L of S.layers) { if (L.zone) continue; const v = L.grid[y][x]; if (v && v.solid) return true; }
+    return false;
+  }
+  /* Movement zones: the topmost layer with a `move` (or `speed`) that has a tile on this cell decides.
+     Otherwise the map's `movement`, then game.json's `movement`, then grid. */
+  function zoneAt(x, y) {
+    const base = MODES.includes(S.map && S.map.movement) ? S.map.movement : MODES.includes(G.movement) ? G.movement : 'omni';
+    let mode = null, speed = null, layer = null;
+    for (let i = S.layers.length - 1; i >= 0 && (!mode || !speed); i--) {
+      const L = S.layers[i], v = L.grid[y] && L.grid[y][x];
+      if (!v) continue;
+      if (!mode && L.move) { mode = L.move; layer = L.name; }
+      if (!speed && L.speed) speed = L.speed;
+    }
+    return { mode: mode || base, speed: speed || 1, layer };
+  }
+
+  /* ---------- events ---------- */
+  function cond(c, ev) {
+    if (!c) return true;
+    for (const k of Object.keys(c)) {
+      const v = c[k];
+      if (k === 'switch' && !S.switches[v]) return false;
+      if (k === 'switchOff' && S.switches[v]) return false;
+      if (k === 'item' && !(S.inv[v] > 0)) return false;
+      if (k === 'noItem' && S.inv[v] > 0) return false;
+      if (k === 'self' && !S.self[selfKey(ev, v)]) return false;
+      if (k === 'selfOff' && S.self[selfKey(ev, v)]) return false;
+      if (k === 'gold' && S.gold < v) return false;
+      if (k === 'var') {
+        const n = S.vars[v] || 0;
+        if ('>=' in c && !(n >= c['>='])) return false;
+        if ('<=' in c && !(n <= c['<='])) return false;
+        if ('==' in c && !(n == c['=='])) return false;
+        if ('>' in c && !(n > c['>'])) return false;
+        if ('<' in c && !(n < c['<'])) return false;
+      }
+    }
+    return true;
+  }
+  const selfKey = (ev, l) => `${S.mapId}:${ev ? ev.id : '?'}:${l}`;
+  function refresh() {
+    for (const ev of S.events) {
+      const pages = Array.isArray(ev.def.pages) && ev.def.pages.length ? ev.def.pages : (ev.def.enemy || ev.def.figure) ? [{}] : [];
+      let page = null;
+      for (let i = pages.length - 1; i >= 0; i--) if (cond(pages[i].when, ev)) { page = pages[i]; break; }
+      ev.page = page;
+      const d = ev.def;
+      ev.ch = page && page.ch != null ? page.ch : d.ch;
+      ev.fg = page && page.fg ? page.fg : d.fg;
+      ev.bg = page && page.bg ? page.bg : d.bg;
+      ev.hidden = !page || !!page.hidden || ev.removed;
+      // Multi-cell events: `art` (rows of text, spaces are see-through) and/or an area `w` × `h`.
+      const art = page && page.art !== undefined ? page.art : d.art;
+      ev.art = Array.isArray(art) && art.length ? art.map(String) : null;
+      // Animated art: `frames` (a list of art) played at `fps` (default 6). The area covers every frame.
+      const frames = page && page.frames !== undefined ? page.frames : d.frames;
+      ev.frames = animFrames(frames);
+      ev.fps = +((page && page.fps) || d.fps) || 6;
+      if (ev.frames && !ev.art) ev.art = ev.frames[0];
+      const all = ev.frames || (ev.art ? [ev.art] : []);
+      ev.w = Math.max(1, d.w | 0 || (all.length ? Math.max(...all.flatMap(f => f.map(r => [...r].length))) : 1));
+      ev.h = Math.max(1, d.h | 0 || (all.length ? Math.max(...all.map(f => f.length)) : 1));
+      // A picture: `img` (a path, or a list of paths played at `fps`), `height` in tiles (default: the
+      // picture's own size at tilePx pixels per tile), `flat: true` to lay it on the ground (rugs, puddles).
+      ev.img = imgSrc(page && page.img !== undefined ? page.img : d.img);
+      ev.imgH = +((page && page.height) || d.height) || 0;
+      const wantSolid = page && page.solid != null ? page.solid : d.solid;
+      // Visible events are solid unless solid:false. Invisible ones never are, except an area event
+      // (w/h > 1) with an explicit solid:true, e.g. an NPC drawn with tiles that the event sits over.
+      ev.solid = !ev.hidden && (ev.art || ev.img || (ev.ch && ev.ch !== ' ') ? wantSolid !== false : wantSolid === true && (ev.w > 1 || ev.h > 1));
+      if (ev.img && ((page && page.flat) || d.flat) && wantSolid == null) ev.solid = false;   // things on the floor don't block
+      ev.trigger = (page && page.trigger) || d.trigger || 'action';
+      // Stick figures: `figure` is a rig id from data/figures.json; `color`/`scale` restyle it.
+      const fig = page && page.figure !== undefined ? page.figure : d.figure;
+      ev.rig = fig ? rigOf(fig) : null;
+      ev.color = (page && page.color) || d.color || null;
+      ev.scale = +((page && page.scale) || d.scale) || 1;
+      ev.flat = !!((page && page.flat) || d.flat);
+      if (ev.rig && !ev.hidden) ev.solid = wantSolid !== false;
+      if (d.enemy) {   // enemies look like their database entry unless the event says otherwise
+        const E = D.enemies[d.enemy] || {};
+        if (!ev.img && !ev.rig && !ev.art && !(ev.ch && ev.ch !== ' ') && imgSrc(E.img)) { ev.img = imgSrc(E.img); ev.fps = +E.fps || ev.fps; ev.imgH = ev.imgH || +E.height || 0; }
+        if (!ev.rig && (E.figure || (!ev.art && !(ev.ch && ev.ch !== ' ') && !(Array.isArray(E.art) && E.art.length)))) ev.rig = rigOf(E.figure);
+        if (!ev.rig && !ev.art && !(ev.ch && ev.ch !== ' ') && Array.isArray(E.art) && E.art.length) { ev.art = E.art.map(String); ev.frames = animFrames(E.frames); ev.fps = +E.fps || 6; ev.fg = ev.fg || E.fg; }
+        ev.trigger = 'none';
+      }
+      if (ev.en) { ev.solid = false; if (ev.en.gone || ev.en.dead) ev.hidden = true; }
+    }
+  }
+  function animFrames(frames) {
+    if (!Array.isArray(frames)) return null;
+    const out = frames.filter(f => Array.isArray(f) && f.length).map(f => f.map(String));
+    return out.length ? out : null;
+  }
+  // The art to show right now for something with art and maybe frames/fps.
+  const artNow = o => o.frames ? o.frames[Math.floor(performance.now() / 1000 * (o.fps || 6)) % o.frames.length] : o.art;
+  const covers = (e, x, y) => x >= e.x && y >= e.y && x < e.x + (e.w || 1) && y < e.y + (e.h || 1);
+  function eventAt(x, y, except) { return S.events.find(e => e !== except && !e.hidden && covers(e, x, y)); }
+  const touchAt = (x, y) => S.events.find(e => !e.hidden && covers(e, x, y) && e.trigger === 'touch');
+  async function runEvent(ev) {
+    if (!ev || !ev.page || S.busy) return;
+    S.busy = true; S.running = ev;
+    try { await run(ev.page.commands, ev); }
+    catch (e) { report(`Event "${ev.id}" on map "${S.mapId}": ${e && e.message || e}`); }
+    S.busy = false; refresh();
+    await runAutos();
+  }
+  async function runAutos() {
+    while (S.pendingAuto && !S.busy) {
+      S.pendingAuto = false;
+      for (const ev of S.events.slice()) {
+        if (!ev.hidden && ev.trigger === 'auto' && ev.page) { await runEvent(ev); if (S.pendingAuto) break; }
+      }
+    }
+  }
+  function fmt(t) {
+    return String(t).replace(/\{(\w+)(?::(\w+))?\}/g, (m, a, b) =>
+      a === 'gold' ? S.gold : a === 'var' ? (S.vars[b] || 0) : a === 'player' ? (S.party[0] ? S.party[0].name : '') :
+      a === 'item' ? (S.inv[b] || 0) : m);
+  }
+  async function run(list, ev) {
+    for (const c of list || []) { const r = await exec(c, ev); if (r === 'end' || stopped) return 'end'; }
+  }
+  async function exec(c, ev) {
+    if (!c || typeof c !== 'object') return;
+    if ('text' in c) return say(fmt(c.text), c.speaker);
+    if ('choice' in c) { const i = await choose(c.choice.map(fmt), c.prompt ? fmt(c.prompt) : null, c.speaker); return run((c.then || [])[i], ev); }
+    if ('if' in c) return cond(c.if, ev) ? run(c.then, ev) : run(c.else, ev);
+    if ('switch' in c) { S.switches[c.switch] = c.on !== false; return refresh(); }
+    if ('selfSwitch' in c) { S.self[selfKey(ev, c.selfSwitch)] = c.on !== false; return refresh(); }
+    if ('var' in c) { if ('set' in c) S.vars[c.var] = c.set; if ('add' in c) S.vars[c.var] = (S.vars[c.var] || 0) + c.add; return refresh(); }
+    if ('give' in c) { give(c.give, c.count || 1); if (c.quiet !== true) flashMsg(`Got ${D.items[c.give] ? D.items[c.give].name : c.give}${(c.count || 1) > 1 ? ' ×' + c.count : ''}`); return refresh(); }
+    if ('take' in c) { take(c.take, c.count || 1); return refresh(); }
+    if ('gold' in c) { S.gold = Math.max(0, S.gold + c.gold); if (c.gold > 0 && c.quiet !== true) flashMsg(`+${c.gold} gold`); return refresh(); }
+    if ('heal' in c) { for (const a of S.party) a.hp = a.mhp; return; }
+    if ('recruit' in c) { const a = mkActor(c.recruit); if (a && !S.party.find(p => p.id === a.id)) S.party.push(a); return; }
+    if ('dismiss' in c) { S.party = S.party.filter(p => p.id !== c.dismiss); return; }
+    if ('transfer' in c) { const t = c.transfer; if (t.dir) S.dir = t.dir; loadMap(t.map || S.mapId, t.x, t.y); return; }
+    if ('battle' in c) {
+      const r = await battle(c.battle, { escape: c.escape !== false });
+      if (r === 'win') return run(c.win, ev);
+      if (r === 'escape') return run(c.fled, ev);
+      if (r === 'lose') { if (c.lose) { for (const a of S.party) a.hp = Math.max(1, a.hp); return run(c.lose, ev); } gameOver(); return 'end'; }
+      return;
+    }
+    if ('shop' in c) return shop(c.shop);
+    if ('wait' in c) return wait(c.wait);
+    if ('erase' in c) { if (ev) { ev.removed = true; refresh(); } return; }
+    if ('move' in c) { const t = c.move.event === 'self' || !c.move.event ? ev : S.events.find(e => e.id === c.move.event); if (t) await movePath(t, c.move.path || ''); return; }
+    if ('face' in c) { S.dir = c.face; return; }
+    if ('end' in c) return 'end';
+    if ('gameover' in c) { gameOver(); return 'end'; }
+    if ('script' in c) { const f = new Function('game', 'event', `return (async () => { ${c.script} })()`); return f(game, ev); }
+    for (const k of Object.keys(c)) if (commands[k]) return commands[k](c[k], { event: ev, game });
+    report(`Unknown command: ${JSON.stringify(c)}`);
+  }
+  async function movePath(e, path) {
+    for (const s of path.toUpperCase()) {
+      const d = { U: DIRS.up, D: DIRS.down, L: DIRS.left, R: DIRS.right }[s];
+      if (!d) { await wait(0.15); continue; }
+      const nx = e.x + d[0], ny = e.y + d[1];
+      if (areaFree(e, nx, ny)) { e.x = nx; e.y = ny; }
+      await wait(0.15);
+    }
+  }
+  function areaFree(e, nx, ny) {
+    for (let y = ny; y < ny + (e.h || 1); y++) for (let x = nx; x < nx + (e.w || 1); x++) {
+      if (solidAt(x, y) || (x === S.px && y === S.py) || eventAt(x, y, e)) return false;
+    }
+    return true;
+  }
+  function give(id, n = 1) { S.inv[id] = (S.inv[id] || 0) + n; }
+  function take(id, n = 1) { S.inv[id] = Math.max(0, (S.inv[id] || 0) - n); if (!S.inv[id]) delete S.inv[id]; }
+
+  /* ---------- UI primitives ---------- */
+  const push = u => { uiStack.push(u); return u; };
+  const pop = u => { const i = uiStack.indexOf(u); if (i >= 0) uiStack.splice(i, 1); };
+  function wait(sec) { return new Promise(r => timers.push({ t: sec, r })); }
+  function wrap(text, w) {
+    const out = [];
+    for (const para of String(text).split('\n')) {
+      let line = '';
+      for (const word of para.split(' ')) {
+        if ((line + (line ? ' ' : '') + word).length > w) { if (line) out.push(line); line = word; while (line.length > w) { out.push(line.slice(0, w)); line = line.slice(w); } }
+        else line += (line ? ' ' : '') + word;
+      }
+      out.push(line);
+    }
+    return out;
+  }
+  function say(text, speaker) {
+    return new Promise(res => {
+      const pages = [];   // a blank line starts a new box; long text runs on over several boxes
+      for (const chunk of String(text).split(/\n[ \t]*\n/)) { const lines = wrap(chunk.trim(), VW - 4); for (let i = 0; i < lines.length; i += 4) pages.push(lines.slice(i, i + 4).join('\n')); }
+      if (!pages.length) pages.push('');
+      push({ type: 'msg', pages, page: 0, shown: 0, speaker, res });
+    });
+  }
+  function choose(options, prompt, speaker) {
+    return new Promise(res => push({ type: 'choice', options, sel: 0, prompt, speaker, res }));
+  }
+  function flashMsg(t) { flash = { t: String(t), life: 2.2 }; }
+  function report(msg) { onError(msg); flashMsg('⚠ ' + msg.slice(0, VW - 4)); }
+
+  /* ---------- menu, shop ---------- */
+  function openMenu() {
+    push({ type: 'menu', sel: 0, options: ['Items', 'Party', 'Save', 'Load', 'Close'] });
+  }
+  function itemList(filter) { return Object.keys(S.inv).filter(id => S.inv[id] > 0 && (!filter || filter(D.items[id] || {}))); }
+  function useItem(id, target) {
+    const it = D.items[id]; if (!it) return null;
+    if (it.heal) {
+      const t = target || S.party.filter(a => a.hp > 0).sort((a, b) => a.hp / a.mhp - b.hp / b.mhp)[0];
+      if (!t) return null;
+      const before = t.hp; t.hp = Math.min(t.mhp, t.hp + it.heal); take(id);
+      return `${t.name} recovers ${t.hp - before} HP.`;
+    }
+    return null;
+  }
+  function shop(ids) {
+    return new Promise(res => push({ type: 'shop', ids: ids.filter(id => D.items[id]), sel: 0, res, note: 'What would you like?' }));
+  }
+  function saveGame() {
+    try {
+      localStorage.setItem('gw-save:' + (G.title || 'game'), JSON.stringify({
+        mapId: S.mapId, px: S.px, py: S.py, dir: S.dir, switches: S.switches, vars: S.vars, self: S.self, gold: S.gold, inv: S.inv, party: S.party, killed: S.killed
+      }));
+      return true;
+    } catch { return false; }
+  }
+  function hasSave() { try { return !!localStorage.getItem('gw-save:' + (G.title || 'game')); } catch { return false; } }
+  function loadGame() {
+    try {
+      const d = JSON.parse(localStorage.getItem('gw-save:' + (G.title || 'game')));
+      if (!d) return false;
+      uiStack.length = 0;
+      S = fresh(); Object.assign(S, { switches: d.switches, vars: d.vars, self: d.self, gold: d.gold, inv: d.inv, party: d.party, dir: d.dir, killed: d.killed || {} });
+      loadMap(d.mapId, d.px, d.py);
+      runAutos();
+      return true;
+    } catch { return false; }
+  }
+
+  /* ---------- battle ---------- */
+  async function battle(enemyId, o = {}) {
+    const def = D.enemies[enemyId];
+    if (!def) { report(`Enemy "${enemyId}" does not exist.`); return 'win'; }
+    const E = { ...def, frames: animFrames(def.frames), name: def.name || def.id, mhp: def.hp || 10, hp: def.hp || 10, atk: def.atk || 4, def: def.def || 0 };
+    const u = push({ type: 'battle', E, log: [`${E.name} appears!`], menu: null, shake: 0, hurt: 0 });
+    const log = t => { u.log.push(t); if (u.log.length > 3) u.log.shift(); };
+    await wait(0.6);
+    const result = await (async () => {
+      for (;;) {
+        for (const m of S.party) {
+          if (m.hp <= 0) continue;
+          const act = await new Promise(res => { u.menu = { m, sel: 0, options: ['Attack', 'Item', 'Run'], items: null, res }; });
+          u.menu = null;
+          if (act.type === 'run') {
+            if (o.escape !== false && Math.random() < 0.6) { log('You got away!'); await wait(0.8); return 'escape'; }
+            log(o.escape === false ? "There's no escape!" : "Couldn't get away!"); await wait(0.7); break;
+          }
+          if (act.type === 'item') { const r = useItem(act.id, m); log(r || 'Nothing happens.'); await wait(0.7); continue; }
+          const dmg = damageFn(m, E); E.hp = Math.max(0, E.hp - dmg); u.shake = 0.35;
+          log(`${m.name} hits ${E.name} for ${dmg}.`); await wait(0.7);
+          if (E.hp <= 0) {
+            log(`${E.name} is defeated!`); await wait(0.7);
+            S.gold += E.gold || 0;
+            const exp = E.exp || 0;
+            log(`Got ${E.gold || 0} gold and ${exp} exp.`); await wait(0.9);
+            for (const a of S.party) {
+              if (a.hp <= 0) continue;
+              a.exp += exp;
+              while (a.exp >= a.lvl * 10) {
+                a.exp -= a.lvl * 10; a.lvl++; a.mhp += 4; a.hp = a.mhp; a.atk += 1; a.def += 1;
+                log(`${a.name} reached level ${a.lvl}!`); await wait(0.9);
+              }
+            }
+            return 'win';
+          }
+        }
+        const alive = S.party.filter(a => a.hp > 0);
+        if (!alive.length) return 'lose';
+        const t = alive[rand(0, alive.length - 1)];
+        const dmg = damageFn(E, t); t.hp = Math.max(0, t.hp - dmg); u.hurt = 0.35;
+        log(`${E.name} hits ${t.name} for ${dmg}.`); await wait(0.8);
+        if (S.party.every(a => a.hp <= 0)) { log('The party has fallen...'); await wait(1.2); return 'lose'; }
+      }
+    })();
+    pop(u);
+    return result;
+  }
+  function gameOver() { uiStack.length = 0; S.busy = true; push({ type: 'gameover' }); }
+
+  /* ---------- title / boot ---------- */
+  function newGame(at) {
+    uiStack.length = 0;
+    S = fresh();
+    const st = at || G.start || {};
+    const first = st.map || Object.keys(project.maps)[0];
+    loadMap(first, st.x || 0, st.y || 0);
+    emit('start');
+    runAutos();
+  }
+  function title() {
+    S = fresh(); S.busy = true;
+    push({ type: 'title', sel: 0, options: hasSave() ? ['New game', 'Continue'] : ['New game'] });
+  }
+
+  /* ---------- scripting API ---------- */
+  function emit(name, ...a) {
+    for (const f of hooks[name] || []) {
+      try { const r = f(...a); if (name === 'key' && r === true) return true; }
+      catch (e) { report(`Script error in "${name}" hook: ${e && e.message || e}`); }
+    }
+  }
+  const game = {
+    get mapId() { return S.mapId; }, get map() { return S.map; }, get events() { return S.events; },
+    player: {
+      get x() { return S.px; }, set x(v) { S.px = S.fx = v; }, get y() { return S.py; }, set y(v) { S.py = S.fy = v; },
+      get fx() { return S.fx; }, get fy() { return S.fy; }, get dir() { return S.dir; }, set dir(v) { S.dir = v; },
+      get movement() { return S.map ? zoneAt(S.px, S.py).mode : 'grid'; }
+    },
+    zoneAt: (x, y) => zoneAt(x, y),
+    get switches() { return S.switches; }, get vars() { return S.vars; },
+    get gold() { return S.gold; }, set gold(v) { S.gold = Math.max(0, v | 0); },
+    get inventory() { return S.inv; }, get party() { return S.party; }, get busy() { return S.busy; },
+    data: D, view: { w: VW, h: VH }, title: G.title,
+    on(name, fn) { (hooks[name] = hooks[name] || []).push(fn); },
+    command(name, fn) { commands[name] = fn; },
+    set damage(fn) { damageFn = fn; }, get damage() { return damageFn; },
+    say, choose, wait, flash: flashMsg, give: (id, n) => { give(id, n); refresh(); }, take: (id, n) => { take(id, n); refresh(); },
+    has: (id, n = 1) => (S.inv[id] || 0) >= n,
+    transfer: (map, x, y) => loadMap(map, x, y), battle: (id, o) => battle(id, o), shop,
+    tileAt, solid: solidAt, eventAt, rand, refresh, run: (cmds, ev) => run(cmds, ev),
+    runEvent: id => runEvent(S.events.find(e => e.id === id)),
+    recruit: id => exec({ recruit: id }), heal: () => exec({ heal: true }),
+    save: saveGame, load: loadGame, log: (...a) => console.log(...a),
+    // stick-figure action
+    attack: () => attack(), dodge: () => dodge(),
+    hurt: (n, fromX, fromY) => hurtPlayer(n, fromX, fromY),
+    get enemies() { return S.events.filter(e => e.en && !e.en.gone); },
+    damageEnemy(id, n) { const ev = S.events.find(e => e.id === id && e.en && !e.en.dead); if (!ev) return; ev.en.hp -= n; ev.en.flash = 0.14; popText(ev.fx, ev.fy, String(n), '#fff'); if (ev.en.hp <= 0) killEnemy(ev); },
+    pop: (x, y, t, c) => popText(x, y, t, c), shake: t => shake(t || 0.2),
+    anim: (name, who) => { const o = who ? S.events.find(e => e.id === who) : S; if (o) setAnim(o, name, true); },
+    get coop() { return coopApi; },
+    figures: D.figures, get perspective() { return PV; }, project: (x, y) => proj(x + 0.5, y + 0.5)
+  };
+
+  /* ---------- input ---------- */
+  function onKey(e) {
+    const k = KEYMAP[e.key];
+    if (k || e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+    if (e.repeat && (k === 'ok' || k === 'cancel')) return;
+    if (k && DIRS[k]) held.add(k);
+    if (emit('key', e.key) === true) return;
+    const u = uiStack[uiStack.length - 1];
+    if (u) return uiKey(u, k);
+    if (S.busy || !k || S.cb.dead) return;
+    if (k === 'ok') { if (!interact() && combatOn()) attack(); }
+    if (k === 'attack' && combatOn()) attack();
+    if (k === 'dodge' && combatOn()) dodge();
+    if (k === 'cancel') openMenu();
+  }
+  function onKeyUp(e) { const k = KEYMAP[e.key]; if (k) held.delete(k); }
+  function moveSel(u, k, n) { if (k === 'up') u.sel = (u.sel + n - 1) % n; if (k === 'down') u.sel = (u.sel + 1) % n; }
+  function uiKey(u, k) {
+    if (!k) return;
+    if (u.type === 'msg') {
+      if (k !== 'ok' && k !== 'cancel') return;
+      const full = u.pages[u.page].length;
+      if (u.shown < full) { u.shown = full; return; }
+      if (u.page < u.pages.length - 1) { u.page++; u.shown = 0; return; }
+      pop(u); u.res();
+    } else if (u.type === 'choice') {
+      moveSel(u, k, u.options.length);
+      if (k === 'ok') { pop(u); u.res(u.sel); }
+    } else if (u.type === 'title') {
+      moveSel(u, k, u.options.length);
+      if (k === 'ok') { pop(u); if (u.options[u.sel] === 'Continue') { if (!loadGame()) newGame(); } else newGame(); }
+    } else if (u.type === 'gameover') {
+      if (k === 'ok') { uiStack.length = 0; title(); }
+    } else if (u.type === 'menu') {
+      if (u.sub) return subKey(u, k);
+      moveSel(u, k, u.options.length);
+      if (k === 'cancel') return pop(u);
+      if (k !== 'ok') return;
+      const o = u.options[u.sel];
+      if (o === 'Close') pop(u);
+      if (o === 'Items') u.sub = { kind: 'items', sel: 0 };
+      if (o === 'Party') u.sub = { kind: 'party', sel: 0 };
+      if (o === 'Save') flashMsg(saveGame() ? 'Game saved.' : 'Could not save.');
+      if (o === 'Load') { if (!loadGame()) flashMsg('No save found.'); }
+    } else if (u.type === 'shop') {
+      const n = u.ids.length + 1;
+      moveSel(u, k, n);
+      if (k === 'cancel' || (k === 'ok' && u.sel === u.ids.length)) { pop(u); u.res(); return; }
+      if (k === 'ok') {
+        const it = D.items[u.ids[u.sel]], price = it.price || 0;
+        if (S.gold < price) u.note = "You can't afford that.";
+        else { S.gold -= price; give(it.id); u.note = `Bought ${it.name}. Thank you!`; }
+      }
+    } else if (u.type === 'battle' && u.menu) {
+      const m = u.menu;
+      if (m.items) {
+        moveSel(m.items, k, Math.max(1, m.items.list.length));
+        if (k === 'cancel') m.items = null;
+        else if (k === 'ok' && m.items.list.length) m.res({ type: 'item', id: m.items.list[m.items.sel] });
+        return;
+      }
+      moveSel(m, k, m.options.length);
+      if (k !== 'ok') return;
+      const o = m.options[m.sel];
+      if (o === 'Attack') m.res({ type: 'attack' });
+      if (o === 'Run') m.res({ type: 'run' });
+      if (o === 'Item') m.items = { sel: 0, list: itemList(it => it.heal) };
+    }
+  }
+  function subKey(u, k) {
+    const s = u.sub;
+    if (s.kind === 'items') {
+      const list = itemList();
+      moveSel(s, k, Math.max(1, list.length));
+      if (k === 'cancel') u.sub = null;
+      if (k === 'ok' && list.length) { const r = useItem(list[s.sel]); s.note = r || (D.items[list[s.sel]] || {}).desc || ''; if (s.sel >= itemList().length) s.sel = 0; }
+    } else if (k === 'cancel' || k === 'ok') u.sub = null;
+  }
+  // Talk to / use the nearest action event in reach, preferring what the player is facing.
+  // Returns false when there's nothing there (so Z attacks instead).
+  function interact() {
+    let ev = nearestAction(true);
+    if (!ev && (S.fx === S.px && S.fy === S.py)) {   // grid movement: the cell ahead, or the one underfoot
+      const d = DIRS[S.dir], ahead = eventAt(S.px + d[0], S.py + d[1]);
+      ev = ahead && ahead.trigger === 'action' && !ahead.en ? ahead : S.events.find(e => !e.hidden && !e.en && covers(e, S.px, S.py) && e.trigger === 'action');
+    }
+    if (ev) { if ((ev.rig || (ev.img && (ev.def.wander || ev.def.character))) && !ev.en) ev.face = S.fx < ev.fx ? -1 : 1; runEvent(ev); return true; }
+    return false;
+  }
+  function tryMove(dir) {
+    S.dir = dir; S.moving = true; S.aim = { x: DIRS[dir][0], y: DIRS[dir][1] }; if (DIRS[dir][0]) S.face = DIRS[dir][0];
+    const d = DIRS[dir], nx = S.px + d[0], ny = S.py + d[1];
+    const ev = eventAt(nx, ny);
+    if (ev && ev.solid) { if (ev.trigger === 'touch') runEvent(ev); return; }
+    if (solidAt(nx, ny)) return;
+    S.px = nx; S.py = ny; S.fx = nx; S.fy = ny;
+    emit('step', nx, ny);
+    const t = touchAt(nx, ny);
+    if (t) runEvent(t);
+  }
+
+  /* ---------- free movement (pixel / omni) ----------
+     The player has a float position (S.fx, S.fy) where whole numbers are cell centres, and a square
+     hitbox of half-size HB. S.px/S.py are always the cell under the player's centre, so events,
+     scripts and saves keep working with whole cells. */
+  function hitAt(cx, cy, dx, dy) {
+    const x0 = Math.floor(cx - HB + 0.5), x1 = Math.ceil(cx + HB + 0.5) - 1;
+    const y0 = Math.floor(cy - HB + 0.5), y1 = Math.ceil(cy + HB + 0.5) - 1;
+    const xs = [], ys = [];
+    for (let x = x0; x <= x1; x++) xs.push(x);
+    for (let y = y0; y <= y1; y++) ys.push(y);
+    if (dx < 0) xs.reverse();
+    if (dy < 0) ys.reverse();
+    for (const x of xs) for (const y of ys) {   // nearest cells in the direction of travel first
+      const ev = eventAt(x, y);
+      if (ev && ev.solid) return { x, y, ev };
+      if (solidAt(x, y)) return { x, y };
+    }
+    return null;
+  }
+  function slide(dx, dy) {
+    const hit = hitAt(S.fx + dx, S.fy + dy, dx, dy);
+    if (!hit) { S.fx += dx; S.fy += dy; return null; }
+    if (dx > 0) S.fx = Math.max(S.fx, hit.x - 0.5 - HB - 1e-4);   // stop flush against the wall
+    if (dx < 0) S.fx = Math.min(S.fx, hit.x + 0.5 + HB + 1e-4);
+    if (dy > 0) S.fy = Math.max(S.fy, hit.y - 0.5 - HB - 1e-4);
+    if (dy < 0) S.fy = Math.min(S.fy, hit.y + 0.5 + HB + 1e-4);
+    return hit;
+  }
+  // Blocked while nearly lined up with a gap? Ease sideways into it, so 1-cell doorways are easy to hit.
+  function nudge(axis, along, step) {
+    const p = axis === 'y' ? S.fy : S.fx, off = p - Math.round(p);
+    if (Math.abs(off) < 1e-3 || Math.abs(off) > 0.45) return;
+    const s = Math.sign(along) * 0.05;
+    const free = axis === 'y' ? !hitAt(S.fx + s, Math.round(S.fy), s, 0) : !hitAt(Math.round(S.fx), S.fy + s, 0, s);
+    if (!free) return;
+    const d = -Math.sign(off) * Math.min(Math.abs(off), step);
+    if (axis === 'y') slide(0, d); else slide(d, 0);
+  }
+  function inputDir(mode) {
+    const dirs = [...held].filter(k => DIRS[k]);
+    let vx = 0, vy = 0;
+    if (mode === 'pixel') { const d = dirs[dirs.length - 1]; if (d) [vx, vy] = DIRS[d]; }
+    else for (const d of dirs) { vx += DIRS[d][0]; vy += DIRS[d][1]; }
+    const len = Math.hypot(vx, vy);
+    return len ? { x: vx / len, y: vy / len } : null;
+  }
+  function freeMove(dt, mode, speed) {
+    const v = inputDir(mode);
+    if (!v) return;
+    S.moving = true; S.aim = v; if (v.x) S.face = v.x > 0 ? 1 : -1;
+    if (S.cb.act === 'attack') speed *= 0.45;
+    const step = speed * dt;
+    let vx = v.x * step, vy = v.y * step;
+    const keep = DIRS[S.dir] && (DIRS[S.dir][0] * vx > 0 || DIRS[S.dir][1] * vy > 0);   // diagonals keep the current facing
+    if (!keep) S.dir = Math.abs(vx) >= Math.abs(vy) ? (vx > 0 ? 'right' : 'left') : (vy > 0 ? 'down' : 'up');
+    const hx = vx ? slide(vx, 0) : null, hy = vy ? slide(0, vy) : null;
+    if (hx && !vy) nudge('y', vx, step);
+    if (hy && !vx) nudge('x', vy, step);
+    enterCell();
+    const hit = hx || hy;
+    if (hit && hit.ev && hit.ev.trigger === 'touch' && !S.busy) runEvent(hit.ev);
+  }
+  function enterCell() {
+    const cx = Math.round(S.fx), cy = Math.round(S.fy);
+    if (cx === S.px && cy === S.py) return;
+    S.px = cx; S.py = cy;
+    emit('step', cx, cy);
+    const t = touchAt(cx, cy);
+    if (t) runEvent(t);
+  }
+  // Walking from a free zone into a grid zone: glide to the centre of the cell first.
+  function align(dt, speed) {
+    const step = speed * dt, dx = S.px - S.fx, dy = S.py - S.fy;
+    S.fx = Math.abs(dx) <= step ? S.px : S.fx + Math.sign(dx) * step;
+    S.fy = Math.abs(dy) <= step ? S.py : S.fy + Math.sign(dy) * step;
+  }
+  function updateMovement(dt) {
+    const z = zoneAt(S.px, S.py), speed = SPEED * z.speed;
+    if (z.mode !== 'grid') return freeMove(dt, z.mode, speed);
+    if (S.fx !== S.px || S.fy !== S.py) return align(dt, speed);
+    if (S.moveCd > 0) return;
+    const dir = ['up', 'down', 'left', 'right'].find(d => held.has(d));
+    if (dir) { tryMove(dir); S.moveCd = 1 / speed; }
+  }
+
+  /* ---------- what each cell looks like (built once per map) ----------
+     Flat tiles lie on the ground. A tile with a `height`, a tile with `art`, or any tile on a layer with
+     "stand": true stands up on the ground instead (walls, trees, fences, tents), sorted by depth. */
+  let look = [];
+  const standing = (L, t) => (+t.height > 0) || (L.stand && t.height !== 0) || (Array.isArray(t.art) && t.art.length > 0);
+  function buildLook() {
+    const m = S.map; look = [];
+    for (let y = 0; y < m.h; y++) {
+      const row = [];
+      for (let x = 0; x < m.w; x++) {
+        const c = { bg: null, ch: null, fg: null, st: null, imgs: null };
+        for (const L of S.layers) {
+          if (!L.visible) continue;
+          const t = L.grid[y][x]; if (!t) continue;
+          if (standing(L, t)) { c.st = t; continue; }
+          if (t.img) {   // a flat picture: covers what's below unless it has see-through parts
+            c.imgs = c.imgs || []; c.imgs.push(t); c.ch = null;
+            if (t.bg) c.bg = t.bg;
+            continue;
+          }
+          if (t.bg) { c.bg = t.bg; c.ch = null; c.imgs = null; }
+          if (t.ch && t.ch !== ' ') { c.ch = t.ch; c.fg = t.fg || UI.ink; }
+        }
+        row.push(c);
+      }
+      look.push(row);
+    }
+  }
+  /* Pictures on the tilted ground. Canvas 2D can only skew, not do true perspective, so each cell's picture
+     is mapped onto a parallelogram as wide as the cell's near edge, centred on the cell: neighbours overlap a
+     hair instead of leaving gaps. sx/sy/sw/sh pick part of the picture (a big ground picture is cut per cell). */
+  function groundPic(im, sx, sy, sw, sh, ax, bx, cx2, dx2, y0, y1) {
+    const W = (cx2 - dx2) + 0.8, xt = (ax + bx) / 2, xb = (dx2 + cx2) / 2;
+    ctx.setTransform(dpr * W / sw, 0, dpr * (xb - xt) / sh, dpr * (y1 - y0 + 0.8) / sh, dpr * (xt - W / 2 - (xb - xt) * sy / sh - W * sx / sw), dpr * (y0 - 0.4 - (y1 - y0 + 0.8) * sy / sh));
+    ctx.drawImage(im, sx, sy, sw, sh, sx, sy, sw, sh);
+  }
+
+  /* ---------- animation helpers ---------- */
+  function setAnim(o, name, restart) { if (!o.anim || o.anim.name !== name || restart) o.anim = { name, t: 0 }; }
+  const playerRig = () => { const p = S.party[0]; return p && p.figure === false ? null : rigOf(p && p.figure); };
+  const hitTime = rig => { const a = Stick.animOf(rig, 'attack'); return a ? (a.hit != null ? +a.hit : Math.floor(a.frames.length / 2)) / (a.fps || 8) : 0.12; };
+
+  /* ---------- moving things that aren't the player (NPCs that wander, enemies) ---------- */
+  const EB = 0.3;
+  function entBlocked(ev, cx, cy) {
+    for (let y = Math.floor(cy - EB + 0.5); y <= Math.floor(cy + EB + 0.5); y++)
+      for (let x = Math.floor(cx - EB + 0.5); x <= Math.floor(cx + EB + 0.5); x++) {
+        if (solidAt(x, y)) return true;
+        const o = eventAt(x, y, ev); if (o && o.solid) return true;
+      }
+    return false;
+  }
+  function moveEnt(ev, dx, dy) {
+    let moved = false;
+    if (dx && !entBlocked(ev, ev.fx + dx, ev.fy)) { ev.fx += dx; moved = true; }
+    if (dy && !entBlocked(ev, ev.fx, ev.fy + dy)) { ev.fy += dy; moved = true; }
+    ev.x = Math.round(ev.fx); ev.y = Math.round(ev.fy);
+    return moved;
+  }
+  function wander(ev, dt, radius, speed) {
+    radius = radius === true ? 3 : +radius || 0;
+    if (!radius) return setAnim(ev, 'idle');
+    if (!ev.goal) {
+      ev.wt = (ev.wt || 0) - dt; setAnim(ev, 'idle');
+      if (ev.wt > 0) return;
+      ev.goal = { x: ev.hx + (Math.random() * 2 - 1) * radius, y: ev.hy + (Math.random() * 2 - 1) * radius };
+    }
+    const dx = ev.goal.x - ev.fx, dy = ev.goal.y - ev.fy, d = Math.hypot(dx, dy);
+    if (d < 0.05) { ev.goal = null; ev.wt = 1 + Math.random() * 3; return setAnim(ev, 'idle'); }
+    const st = Math.min(d, speed * dt), mx = dx / d * st, my = dy / d * st;
+    const crowd = !ev.en && Math.hypot(S.fx - ev.fx - mx, S.fy - ev.fy - my) < 0.85;
+    if (crowd || !moveEnt(ev, mx, my)) { ev.goal = null; ev.wt = 0.6 + Math.random() * 2; return setAnim(ev, 'idle'); }
+    if (Math.abs(dx) > 0.01) ev.face = dx > 0 ? 1 : -1;
+    setAnim(ev, 'walk');
+  }
+  function updateEvents(dt) {
+    for (const ev of S.events) {
+      if (ev.en) continue;
+      ev.anim.t += dt;
+      const wanders = (ev.rig || ev.img) && ev.def.wander && !ev.hidden;
+      if (wanders) { if (S.running === ev && S.busy) setAnim(ev, 'idle'); else wander(ev, dt, ev.def.wander, +(ev.def.speed || 1.6)); continue; }
+      const g = 7 * dt;   // glide to the cell (after a move command or a script moving it)
+      ev.fx += clamp(ev.x - ev.fx, -g, g); ev.fy += clamp(ev.y - ev.fy, -g, g);
+      if (ev.rig || ev.img) {
+        const dx = ev.x - ev.fx; if (Math.abs(dx) > 0.01) ev.face = dx > 0 ? 1 : -1;
+        setAnim(ev, Math.abs(dx) + Math.abs(ev.y - ev.fy) > 0.01 ? 'walk' : 'idle');
+      }
+    }
+  }
+
+  /* ---------- enemies on the map: they chase, wind up, swing, get knocked back and die ---------- */
+  const combatOn = () => G.combat !== false;
+  const killKey = ev => `${S.mapId}:${ev.id}`;
+  function setupEnemy(ev) {
+    const id = ev.def.enemy; if (!id) return;
+    const E = D.enemies[id];
+    if (!E) { report(`Event "${ev.id}" on map "${S.mapId}": enemy "${id}" does not exist.`); return; }
+    if (S.killed[killKey(ev)] && !ev.def.respawn) { ev.en = { E, gone: true, dead: true }; refresh(); return; }
+    ev.en = { E, hp: E.hp || 10, mhp: E.hp || 10, atk: E.atk || 4, def: E.def || 0, state: 'idle', t: 0, cd: 0.5 + Math.random(),
+      kb: { x: 0, y: 0 }, flash: 0, hurt: 0, dead: false, gone: false, hit: false };
+    refresh();
+  }
+  function updateEnemies(dt) {
+    if (coopFollow()) return followEnemies(dt);
+    for (const ev of S.events) {
+      const en = ev.en; if (!en || en.gone) continue;
+      ev.anim.t += dt; en.flash = Math.max(0, en.flash - dt); en.hurt = Math.max(0, en.hurt - dt); en.cd -= dt;
+      if (en.kb.x || en.kb.y) {
+        moveEnt(ev, en.kb.x * dt, en.kb.y * dt);
+        const f = Math.exp(-dt * 9); en.kb.x *= f; en.kb.y *= f;
+        if (Math.hypot(en.kb.x, en.kb.y) < 0.05) en.kb.x = en.kb.y = 0;
+      }
+      if (en.dead) { en.t += dt; if (en.t > Stick.animLength(ev.rig, 'die') + 0.9) { en.gone = true; refresh(); } continue; }
+      if (ev.hidden) continue;
+      const tg = enemyTarget(ev), E = en.E, dx = tg.fx - ev.fx, dy = tg.fy - ev.fy, d = Math.hypot(dx, dy);
+      const sight = +(ev.def.sight != null ? ev.def.sight : E.sight != null ? E.sight : 6), reach = +(E.reach || 1.1), speed = +(ev.def.speed || E.speed || 2.4) * EPACE;
+      const playerOk = tg.ok;
+      if (en.hurt > 0) { setAnim(ev, 'hurt'); continue; }
+      if (en.state === 'windup') {
+        en.t -= dt * EPACE; if (Math.abs(dx) > 0.05) ev.face = dx > 0 ? 1 : -1;
+        ev.anim = { name: 'attack', t: 0 };
+        if (en.t <= 0) { en.state = 'strike'; en.t = 0; en.hit = false; setAnim(ev, 'attack', true); }
+        continue;
+      }
+      if (en.state === 'strike') {
+        en.t += dt * EPACE; ev.anim.t += dt * (EPACE - 1); const ht = hitTime(ev.rig);
+        if (!en.hit && en.t >= ht) { en.hit = true; if (d <= reach + 0.4 && playerOk) { if (tg.remote) NET.send({ t: 'hurt', dmg: damageFn(en, { def: 1 }), x: ev.fx, y: ev.fy }, tg.remote); else hurtPlayer(damageFn(en, S.party[0] || { def: 0 }), ev.fx, ev.fy); } }
+        if (en.t >= Math.max(ht + 0.1, Stick.animLength(ev.rig, 'attack'))) { en.state = 'idle'; en.cd = +(E.cooldown || 1.1) / EPACE; }
+        continue;
+      }
+      if (playerOk && d < sight) {
+        if (Math.abs(dx) > 0.05) ev.face = dx > 0 ? 1 : -1;
+        if (d > reach * 0.85) { const st = speed * dt; if (moveEnt(ev, dx / d * st, dy / d * st)) setAnim(ev, 'walk'); else setAnim(ev, 'idle'); }
+        else if (en.cd <= 0) { en.state = 'windup'; en.t = +(E.windup || 0.45); }
+        else setAnim(ev, 'idle');
+      } else wander(ev, dt, ev.def.wander != null ? ev.def.wander : 2, speed * 0.4);
+    }
+  }
+  function killEnemy(ev, by) {
+    const en = ev.en, E = en.E;
+    en.dead = true; en.t = 0; en.hurt = 0; setAnim(ev, 'die', true);
+    if (!ev.def.respawn) S.killed[killKey(ev)] = true;
+    if (by && NET) NET.send({ t: 'reward', gold: E.gold || 0, exp: E.exp || 0, x: ev.fx, y: ev.fy }, by);   // a guest's kill: their reward
+    else { if (E.gold) { S.gold += E.gold; popText(ev.fx, ev.fy - 0.7, `+${E.gold} G`, UI.gold); } if (E.exp) gainExp(E.exp); }
+    emit('defeat', ev.id, E.id);
+    if (Array.isArray(ev.def.defeat) && ev.def.defeat.length)
+      run(ev.def.defeat, ev).then(refresh).catch(e => report(`Event "${ev.id}" defeat commands: ${e && e.message || e}`));
+  }
+  function gainExp(exp) {
+    for (const a of S.party) {
+      if (a.hp <= 0) continue;
+      a.exp += exp;
+      while (a.exp >= a.lvl * 10) { a.exp -= a.lvl * 10; a.lvl++; a.mhp += 4; a.hp = a.mhp; a.atk += 1; a.def += 1; flashMsg(`${a.name} reached level ${a.lvl}!`); }
+    }
+  }
+
+  /* ---------- the player in a fight: attack (Z/J), dodge roll (Shift/K/C) ---------- */
+  function attack() {
+    const cb = S.cb;
+    if (cb.act === 'attack' && cb.hit && !cb.dead) { cb.queued = true; return; }   // pressed again mid-swing: chain the next one
+    if (cb.act || cb.cd > 0 || cb.dead) return;
+    cb.act = 'attack'; cb.t = 0; cb.hit = false; cb.queued = false; cb.cd = Math.max(0.18, Stick.animLength(playerRig(), 'attack') / PACE) + 0.02;
+    setAnim(S, 'attack', true);
+  }
+  function dodge() {
+    const cb = S.cb; if (cb.act === 'dodge' || cb.dcd > 0 || cb.dead) return;
+    const v = inputDir('omni') || S.aim;
+    cb.act = 'dodge'; cb.t = 0; cb.dx = v.x; cb.dy = v.y; cb.iv = Math.max(cb.iv, 0.3); cb.dcd = 0.42; cb.queued = false;
+    if (v.x) S.face = v.x > 0 ? 1 : -1;
+    setAnim(S, 'dodge', true);
+  }
+  function strike() {
+    const reach = +(G.reach || 1.3), p = S.party[0]; if (!p) return;
+    const cx = S.fx + S.aim.x * reach * 0.55, cy = S.fy + S.aim.y * reach * 0.55;
+    let any = false;
+    for (const ev of S.events) {
+      const en = ev.en; if (!en || en.dead || en.gone || ev.hidden) continue;
+      if (Math.hypot(ev.fx - cx, ev.fy - cy) > reach * 0.6 + 0.35) continue;
+      any = true;
+      if (coopFollow()) {   // the host decides; show the hit straight away
+        const d0 = Math.hypot(ev.fx - S.fx, ev.fy - S.fy) || 1, dmg = damageFn(p, en);
+        NET.send({ t: 'hit', map: S.mapId, ev: ev.id, dmg, kx: (ev.fx - S.fx) / d0 * 6, ky: (ev.fy - S.fy) / d0 * 6 });
+        en.flash = 0.14; popText(ev.fx, ev.fy, String(dmg), '#ffffff'); continue;
+      }
+      const dmg = damageFn(p, en); en.hp -= dmg; en.flash = 0.14; en.hurt = 0.22; en.state = 'idle'; en.cd = Math.max(en.cd, 0.4);
+      const d = Math.hypot(ev.fx - S.fx, ev.fy - S.fy) || 1;
+      en.kb = { x: (ev.fx - S.fx) / d * 6, y: (ev.fy - S.fy) / d * 6 };
+      popText(ev.fx, ev.fy, String(dmg), '#ffffff');
+      if (en.hp <= 0) killEnemy(ev);
+    }
+    if (any) { shake(0.12); hitstop = 0.045; }
+    slash = 0.16;
+    emit('attack', any);
+  }
+  function hurtPlayer(dmg, fx, fy) {
+    const cb = S.cb, p = S.party[0]; if (!p || cb.iv > 0 || cb.dead) return false;
+    dmg = Math.max(0, Math.round(dmg));
+    p.hp = Math.max(0, p.hp - dmg); cb.iv = 0.65; cb.hurt = 0.18; hitstop = 0.06;
+    if (fx != null) { const dx = S.fx - fx, dy = S.fy - fy, d = Math.hypot(dx, dy) || 1; S.kb = { x: dx / d * 7, y: dy / d * 7 }; }
+    popText(S.fx, S.fy, String(dmg), UI.bad); shake(0.22);
+    if (cb.act === 'attack') cb.act = null;
+    if (p.hp <= 0) { cb.dead = true; cb.t = 0; cb.act = null; setAnim(S, 'die', true); emit('death'); }
+    return true;
+  }
+  const DODGE_T = 0.24;
+  const DODGE_RATE = () => { const l = Stick.animLength(playerRig(), 'dodge'); return l ? l / DODGE_T : 1; };
+  let hitstop = 0;   // a tiny freeze when a hit lands: makes hits feel solid
+  function updatePlayer(dt) {
+    const cb = S.cb;
+    cb.cd -= dt; cb.dcd -= dt; cb.iv = Math.max(0, cb.iv - dt); cb.hurt = Math.max(0, cb.hurt - dt);
+    const an = S.anim && S.anim.name;
+    S.anim.t += dt * (an === 'attack' ? PACE : an === 'dodge' ? DODGE_RATE() : an === 'walk' ? WALK_RATE : 1);
+    if (S.kb.x || S.kb.y) {
+      slide(S.kb.x * dt, 0); slide(0, S.kb.y * dt); enterCell();
+      const f = Math.exp(-dt * 10); S.kb.x *= f; S.kb.y *= f;
+      if (Math.abs(S.kb.x) + Math.abs(S.kb.y) < 0.05) S.kb = { x: 0, y: 0 };
+    }
+    if (cb.dead) { setAnim(S, 'die'); cb.t += dt; if (cb.t > Stick.animLength(playerRig(), 'die') + 1.1 && !cb.over) { if (coopLive()) coopRespawn(); else { cb.over = true; gameOver(); } } return; }
+    if (S.busy) { if (!cb.act) setAnim(S, 'idle'); return; }
+    if (cb.act === 'dodge') {
+      cb.t += dt; const st = Math.max(4.5, SPEED) * 2.6 * dt * (1 - cb.t / DODGE_T * 0.45);   // a burst that eases out
+      slide(cb.dx * st, 0); slide(0, cb.dy * st); enterCell();
+      if (cb.t >= DODGE_T) cb.act = null;
+    } else if (cb.act === 'attack') {
+      cb.t += dt * PACE; const ht = hitTime(playerRig());
+      if (!cb.hit && cb.t >= ht) { cb.hit = true; strike(); }
+      if (cb.t >= Math.max(ht + 0.05, Stick.animLength(playerRig(), 'attack'))) { cb.act = null; if (cb.queued) { cb.cd = 0; attack(); } }
+    }
+    for (const ev of S.events) {   // nudge enemies that crowd the player
+      const en = ev.en; if (!en || en.dead || ev.hidden) continue;
+      const dx = S.fx - ev.fx, dy = S.fy - ev.fy, d = Math.hypot(dx, dy);
+      if (d < 0.6 && d > 1e-3) moveEnt(ev, -dx / d * (0.6 - d) * 0.5, -dy / d * (0.6 - d) * 0.5);
+    }
+    if (!cb.act) setAnim(S, cb.hurt > 0 ? 'hurt' : S.moving ? 'walk' : 'idle');
+  }
+
+  // in co-op you don't get a game over: you get back up next to a friend on this map (or where you fell)
+  function coopRespawn() {
+    const p = S.party[0]; p.hp = p.mhp;
+    const f = Object.values(R).find(r => r.mapId === S.mapId && !r.dead);
+    if (f) { S.fx = S.px = Math.round(f.tx); S.fy = S.py = Math.round(f.ty); }
+    Object.assign(S.cb, { dead: false, t: 0, act: null, iv: 1.5, over: false }); setAnim(S, 'idle', true);
+    flashMsg('Back on your feet!');
+  }
+
+  /* ---------- little effects ---------- */
+  let pops = [], shakeT = 0, SX = 0, SY = 0, FADE = 1, slash = 0;
+  function popText(x, y, text, color) { pops.push({ x, y, text: String(text), color, t: 0 }); }
+  function shake(t) { shakeT = Math.max(shakeT, t); }
+
+  /* ---------- the tilted world (forced perspective) ----------
+     World positions are in cells: x to the right, y towards the viewer. The camera sits behind and above
+     the player; ground rows get shorter and narrower with distance, and fade into the background. */
+  const PV = G.perspective !== false;
+  const PC = Object.assign({ distance: 12, height: 8, zoom: 1, grid: true, fog: 20, ground: '#3e5b30', glyph: 0.26, horizon: 0.64, fade: true },
+    typeof G.perspective === 'object' && G.perspective ? G.perspective : {});
+  let camT = { x: 0, y: 0 }, camSnap = true, PJ = { F: 1, Y: 0, W: 0, H: 0, cx: 0 };
+  const REF = 40; let rcw = 24, rch = 52, UX = 0.92;
+  function setupProj() {
+    const W = VW * cw, H = VH * chh, sT = H * PC.zoom / 9;
+    PJ = { W, H, F: sT * PC.distance, Y: H * PC.horizon - sT * PC.height + SY, cx: W / 2 + SX };
+  }
+  function proj3(x, y) {
+    const z = camT.y + PC.distance - y;
+    if (z < 0.25) return null;
+    const s = PJ.F / z;
+    return { x: PJ.cx + (x - camT.x) * s, y: PJ.Y + PJ.F * PC.height / z, s, z };
+  }
+  // the flat top-down view ("perspective": false): one cell is cw × chh pixels
+  const projFlat = (x, y) => ({ x: (x - cam.cx) * cw + SX, y: (y - cam.cy) * chh + SY, s: chh, z: 1 });
+  let proj = proj3;
+  const T = (k1, k2, x, y) => ctx.setTransform(dpr * k1, 0, 0, dpr * k2, dpr * x, dpr * y);
+  function shadow(x, y, rx, a = 0.28) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = `rgba(0,0,0,${a})`; ctx.beginPath(); ctx.ellipse(x, y, Math.max(1, rx), Math.max(0.5, rx * 0.3), 0, 0, Math.PI * 2); ctx.fill();
+  }
+  function letter(ch, fg, x, y, kx, ky) { T(kx, ky, x, y); ctx.fillStyle = fg; ctx.fillText(ch, 0, 1); }
+  // a glyph lying flat on cell (x, y)
+  function groundGlyph(ch, fg, x, y, a) {
+    const p0 = proj(x + 0.5, y), p1 = proj(x + 0.5, y + 1); if (!p0 || !p1) return;
+    ctx.globalAlpha = a == null ? 1 : a;
+    letter(ch, fg, (p0.x + p1.x) / 2, (p0.y + p1.y) / 2, 0.55 * (p0.s + p1.s) / 2 / rcw, (p1.y - p0.y) * 0.92 / rch);
+    ctx.globalAlpha = 1;
+  }
+  // rows of glyphs standing upright with their bottom-centre at world (wx, wy)
+  function standArt(rows, fg, wx, wy, bg, alpha) {
+    const p = proj(wx, wy); if (!p) return;
+    const lw = PC.glyph * p.s, g = lw / rcw, lh = rch * g;
+    const n = Math.max(1, ...rows.map(r => [...r].length)), left = p.x - n * lw / 2;
+    shadow(p.x, p.y, n * lw * 0.42, 0.28 * FADE);
+    ctx.globalAlpha = (alpha == null ? 1 : alpha) * FADE;
+    rows.forEach((row, j) => {
+      const top = p.y - (rows.length - j) * lh;
+      [...row].forEach((c, i) => {
+        if (c === ' ') return;
+        if (bg) { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = bg; ctx.fillRect(left + i * lw - 0.3, top - 0.3, lw + 0.6, lh + 0.6); }
+        ctx.globalAlpha = (alpha == null ? 1 : alpha) * FADE;
+        letter(c, fg || UI.ink, left + (i + 0.5) * lw, top + lh / 2, g, g);
+      });
+    });
+    ctx.globalAlpha = 1;
+  }
+  // screen box of upright glyph art / a standing tile, for fading things that hide the player
+  function artBox(rows, wx, wy) {
+    const p = proj(wx, wy); if (!p) return null;
+    const lw = PC.glyph * p.s, lh = lw * rch / rcw, w = Math.max(1, ...rows.map(r => [...r].length)) * lw, h = rows.length * lh;
+    return { x: p.x - w / 2, y: p.y - h, w, h, z: p.z };
+  }
+  /* Pictures standing up (trees, houses, characters): a billboard with its bottom-centre on the foot point,
+     `hTiles` tall (default: the picture's height / tilePx), a shadow, mirrored when facing left. Characters
+     drawn as pictures get a little life from their animation state: a bob when walking, a lean when
+     attacking, a fall when they die. */
+  const picH = (im, hTiles, scale) => (hTiles > 0 ? hTiles : im.naturalHeight / PPT) * (scale || 1);
+  function spriteBox(im, hTiles, wx, wy, scale) {
+    const p = proj(wx, wy); if (!p || !im) return null;
+    const h = picH(im, hTiles, scale) * p.s, w = h * im.naturalWidth / im.naturalHeight;
+    return { x: p.x - w / 2, y: p.y - h, w, h, z: p.z, s: p.s, top: p.y - h, px: p.x, py: p.y };
+  }
+  function drawSprite(im, hTiles, wx, wy, o = {}) {
+    const b = spriteBox(im, hTiles, wx, wy, o.scale); if (!b) return null;
+    const a = o.anim, t = a ? a.t : 0;
+    let dy = 0, rot = 0, sy = 1;
+    if (a && a.name === 'walk') dy = -Math.abs(Math.sin(t * 11)) * b.h * 0.05;
+    else if (a && a.name === 'idle' && o.breathe) sy = 1 + Math.sin(t * 2.6) * 0.015;
+    else if (a && a.name === 'attack') rot = Math.sin(Math.min(1, t / 0.3) * Math.PI) * 0.35;
+    else if (a && a.name === 'hurt') rot = -0.15;
+    else if (a && a.name === 'die') rot = Math.min(1, t / 0.45) * 1.45;
+    if (o.shadow !== false) shadow(b.px, b.py, b.w * 0.36, 0.28 * FADE * (o.alpha == null ? 1 : o.alpha));
+    const f = o.face < 0 ? -1 : 1;
+    ctx.setTransform(dpr * f, 0, 0, dpr, dpr * b.px, dpr * (b.py + dy));
+    if (rot) ctx.rotate(rot);
+    if (sy !== 1) ctx.scale(1, sy);
+    ctx.globalAlpha = FADE * (o.alpha == null ? 1 : o.alpha);
+    ctx.imageSmoothingEnabled = !!G.smooth;
+    if (o.flash) ctx.filter = o.flash === '#ffffff' ? 'brightness(3)' : 'sepia(1) saturate(5) hue-rotate(-25deg) brightness(1.3)';
+    ctx.drawImage(im, -b.w / 2, -b.h, b.w, b.h);
+    if (o.flash) ctx.filter = 'none';
+    ctx.globalAlpha = 1; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return b;
+  }
+  function tileBox(t, wx, wy) {
+    if (t.img) { const im = picNow(t.img, t.fps); return im ? spriteBox(im, +t.height, wx, wy) : null; }
+    if (Array.isArray(t.art) && t.art.length) return artBox(t.art.map(String), wx, wy);
+    const p = proj(wx, wy); if (!p) return null;
+    const h = (+t.height || 1) * p.s; return { x: p.x - p.s / 2, y: p.y - h, w: p.s, h, z: p.z };
+  }
+  function standTile(t, wx, wy) {
+    if (t.img) { const im = picNow(t.img, t.fps); if (im) drawSprite(im, +t.height, wx, wy, { shadow: t.shadow !== false }); return; }
+    if (Array.isArray(t.art) && t.art.length) return standArt(t.art.map(String), t.fg, wx, wy, t.bg);
+    const p = proj(wx, wy); if (!p) return;
+    const h = (+t.height || 1) * p.s, w = 0.98 * p.s;
+    shadow(p.x, p.y + p.s * 0.12, w * 0.5, 0.22 * FADE);
+    ctx.globalAlpha = FADE;
+    if (t.bg) { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = t.bg; ctx.fillRect(p.x - w / 2, p.y - h, w, h); }
+    if (t.ch && t.ch !== ' ') letter(t.ch, t.fg || UI.ink, p.x, p.y - h / 2, w / rcw, h / rch);
+    ctx.globalAlpha = 1;
+  }
+  // a stick figure standing at world (wx, wy)
+  function drawFig(rig, anim, wx, wy, face, o = {}) {
+    const p = proj(wx, wy); if (!p || !rig) return null;
+    const fr = Stick.frameAt(rig, anim.name, anim.t); if (!fr) return null;
+    const hpx = (+rig.height || 1.5) * (o.scale || 1) * p.s, fh = (rig.h || 4) * Stick.A, fw = (rig.w || 6) / 2;
+    const k = hpx / fh, kx = k * UX * (face < 0 ? -1 : 1);
+    const map = (ux, uy) => [p.x + (ux - fw) * kx, p.y + (uy - fh) * k];
+    if (o.shadow !== false) shadow(p.x, p.y, hpx * 0.26);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    Stick.draw(ctx, fr.fig, map, { color: o.color || rig.color, head: rig.head, lw: Math.max(1.2, hpx * (+rig.thick || 0.06)), weapon: rig.weapon, bones: rig.bones && rig.bones.length ? rig.bones : null, alpha: o.alpha, flash: o.flash });
+    if (fr.rows) {   // glyphs drawn on the rig's frame in Studio ride along with it
+      const g = k * Stick.A / rch;
+      ctx.globalAlpha = o.alpha == null ? 1 : o.alpha;
+      fr.rows.forEach((row, j) => [...String(row)].forEach((c, i) => { if (c !== ' ') { const q = map(i + 0.5, (j + 0.5) * Stick.A); letter(c, o.flash || rig.glyphs || o.color || rig.color, q[0], q[1], g, g); } }));
+      ctx.globalAlpha = 1;
+    }
+    return { x: p.x, top: p.y - hpx, s: p.s };
+  }
+  function bubble(x, y, text, s) {
+    const fs = clamp(s * 0.32, 9, 22);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.font = `bold ${fs}px ${FONT}`;
+    const w = ctx.measureText(text).width + fs * 0.7;
+    ctx.fillStyle = 'rgba(20,22,28,0.85)'; ctx.beginPath(); ctx.roundRect(x - w / 2, y - fs * 1.5, w, fs * 1.3, fs * 0.35); ctx.fill();
+    ctx.fillStyle = UI.acc; ctx.fillText(text, x, y - fs * 0.85);
+  }
+  // Everything that stands up, sorted far to near. In the flat view only stick figures are drawn here.
+  function drawActors(dt) {
+    const m = S.map, items = [];
+    if (PV) {
+      const yN = Math.min(m.h - 1, Math.floor(camT.y + PC.distance - 0.3)), yF = Math.max(0, Math.floor(camT.y + PC.distance - PC.fog - 8));
+      for (let y = yF; y <= yN; y++) {
+        const z = camT.y + PC.distance - y - 0.5; if (z < 0.35) continue;
+        const hw = PJ.W / 2 / (PJ.F / z) + 4;
+        for (let x = Math.max(0, Math.floor(camT.x - hw)); x <= Math.min(m.w - 1, Math.ceil(camT.x + hw)); x++) {
+          const t = look[y][x].st; if (t) items.push({ d: y + 0.5, box: () => tileBox(t, x + 0.5, y + 0.5), f: () => standTile(t, x + 0.5, y + 0.5) });
+        }
+      }
+    }
+    const prompt = !S.busy && !uiStack.length ? nearestAction() : null;
+    for (const ev of S.events) {
+      if (ev.hidden && !(ev.en && ev.en.dead && !ev.en.gone)) continue;
+      const wx = ev.fx + (ev.w || 1) / 2, wy = ev.fy + (ev.h || 1) - 0.5;
+      const en = ev.en;
+      if (ev.img && PV) {
+        const im = picNow(ev.img, ev.fps);
+        if (!im) continue;
+        if ((ev.def.flat || (ev.page && ev.page.flat))) {   // lying on the ground, covering its w × h cells
+          items.push({ d: -1e9 + wy, f: () => drawFlatPic(im, ev.fx, ev.fy, ev.w || 1, ev.h || 1) });
+          continue;
+        }
+        const moving = !!(en || ev.def.wander || ev.def.character);
+        items.push({ d: wy, box: en ? null : () => spriteBox(im, ev.imgH, wx, wy, ev.scale), f: () => {
+          const flash = en && (en.flash > 0 ? '#ffffff' : en.state === 'windup' && S.tick % 6 < 3 ? '#ffb13d' : null);
+          const r = drawSprite(im, ev.imgH, wx, wy, { face: ev.face, scale: ev.scale, anim: moving ? (en && en.state === 'windup' ? { name: 'hurt', t: 0 } : ev.anim) : null, breathe: moving, flash, alpha: en && en.dead ? clamp(1.6 - en.t, 0, 1) : 1 });
+          if (r && en && !en.dead && en.hp < en.mhp) hpBar(r.px, r.top - r.s * 0.18, Math.max(r.w, r.s * 0.7), en.hp / en.mhp);
+          if (r && ev === prompt) bubble(r.px, r.top - r.s * 0.05, 'Z', r.s);
+        } });
+        continue;
+      }
+      if (ev.rig) items.push({ d: wy, f: () => {
+        const flash = en && (en.flash > 0 ? '#ffffff' : en.state === 'windup' && S.tick % 6 < 3 ? '#ffb13d' : null);
+        const r = drawFig(ev.rig, ev.anim, wx, wy, ev.face, { color: ev.color || (en && en.E.color), scale: ev.scale !== 1 ? ev.scale : en && en.E.scale, flash, alpha: en && en.dead ? clamp(1.6 - en.t, 0, 1) : 1 });
+        if (r && en && !en.dead && en.hp < en.mhp) hpBar(r.x, r.top - r.s * 0.18, r.s * 0.7, en.hp / en.mhp);
+        if (r && ev === prompt) bubble(r.x, r.top - r.s * 0.05, 'Z', r.s);
+      } });
+      else if (!PV) continue;
+      else if (ev.art && !ev.flat) items.push({ d: wy, box: () => artBox(artNow(ev), wx, wy), f: () => { standArt(artNow(ev), ev.fg, wx, wy, ev.bg); if (ev === prompt) { const p = proj(wx, wy); if (p) bubble(p.x, p.y - artNow(ev).length * PC.glyph * p.s * rch / rcw, 'Z', p.s); } } });
+      else if (ev.art) items.push({ d: -1e9 + wy, f: () => artNow(ev).forEach((row, j) => [...row].forEach((c, i) => { if (c !== ' ') groundGlyph(c, ev.fg || UI.ink, ev.x + i, ev.y + j); })) });
+      else if (ev.ch && ev.ch !== ' ') items.push({ d: wy, box: () => artBox([ev.ch], wx, wy), f: () => { standArt([ev.ch], ev.fg, wx, wy, ev.bg); const p = proj(wx, wy); if (p && ev === prompt) bubble(p.x, p.y - p.s * 0.75, 'Z', p.s); } });
+      else if (ev === prompt && ev.trigger === 'action') items.push({ d: wy, f: () => { const p = proj(wx, wy); if (p) bubble(p.x, p.y - p.s * 0.3, 'Z', p.s); } });
+    }
+    const p = S.party[0], rig = playerRig();
+    if (p) items.push({ d: S.fy + 0.5, f: () => {
+      const cb = S.cb, blink = cb.iv > 0 && cb.act !== 'dodge' && !cb.dead && S.tick % 6 < 3;
+      const pim = p.img && picNow(p.img, p.fps);
+      if (pim) drawSprite(pim, p.height, S.fx + 0.5, S.fy + 0.5, { face: S.face, anim: S.anim, breathe: true, alpha: blink ? 0.35 : 1 });
+      else if (rig) drawFig(rig, S.anim, S.fx + 0.5, S.fy + 0.5, S.face, { color: p.color, alpha: blink ? 0.35 : 1 });
+      else standArt([p.ch || '@'], p.fg, S.fx + 0.5, S.fy + 0.5);
+      if (slash > 0) {   // a swoosh in front of the player when they swing
+        const q = proj(S.fx + 0.5 + S.aim.x * 0.3, S.fy + 0.5 + S.aim.y * 0.3);
+        if (q) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.85, slash * 5)})`; ctx.lineWidth = q.s * 0.07; ctx.lineCap = 'round';
+          ctx.beginPath(); const f = S.face < 0, cx = q.x + (f ? -1 : 1) * q.s * 0.25, cy = q.y - q.s * 0.75;
+          if (f) ctx.arc(cx, cy, q.s * 0.75, Math.PI + 1.2, Math.PI - 0.9, true); else ctx.arc(cx, cy, q.s * 0.75, -1.2, 0.9);
+          ctx.stroke();
+        }
+      }
+    } });
+    if (NET) drawOthers(items);
+    items.sort((a, b) => a.d - b.d);
+    ctx.font = `${REF}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    // Things standing in front of the player that cover them fade out; so does anything right at the camera.
+    const pp = PV && p ? proj(S.fx + 0.5, S.fy + 0.5) : null;
+    const pb = pp && { x: pp.x - pp.s * 0.45, y: pp.y - pp.s * 1.7, w: pp.s * 0.9, h: pp.s * 1.7 };
+    for (const it of items) {
+      FADE = 1;
+      if (PV && PC.fade !== false && it.box) {
+        const b = it.box();
+        if (b) {
+          if (pb && it.d > S.fy + 0.7 && b.x < pb.x + pb.w && b.x + b.w > pb.x && b.y < pb.y + pb.h && b.y + b.h > pb.y) FADE = 0.3;
+          if (b.z < 4) FADE = Math.min(FADE, clamp((b.z - 1) / 3, 0.15, 1));
+        }
+      }
+      it.f(); FADE = 1; ctx.globalAlpha = 1; ctx.font = `${REF}px ${FONT}`;
+    }
+    slash = Math.max(0, slash - dt);
+    for (const q of pops) {
+      q.t += dt; const pp = proj(q.x + 0.5, q.y + 0.5); if (!pp) continue;
+      const fs = clamp(pp.s * 0.4, 10, 34);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.font = `bold ${fs}px ${FONT}`; ctx.globalAlpha = clamp(1.4 - q.t * 1.6, 0, 1);
+      ctx.fillStyle = '#000a'; ctx.fillText(q.text, pp.x + 1.5, pp.y - pp.s * (1.7 + q.t * 0.9) + 1.5);
+      ctx.fillStyle = q.color || UI.ink; ctx.fillText(q.text, pp.x, pp.y - pp.s * (1.7 + q.t * 0.9));
+      ctx.globalAlpha = 1;
+    }
+    pops = pops.filter(q => q.t < 0.9);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  // a picture lying flat on the ground over w × h cells starting at (x, y), e.g. a rug or a pond
+  function drawFlatPic(im, x, y, w, h) {
+    const iw = im.naturalWidth / w, ih = im.naturalHeight / h;
+    for (let j = 0; j < h; j++) {
+      const z0 = camT.y + PC.distance - (y + j), z1 = z0 - 1; if (z1 <= 0.3) continue;
+      const s0 = PJ.F / z0, s1 = PJ.F / z1, y0 = PJ.Y + PJ.F * PC.height / z0, y1 = PJ.Y + PJ.F * PC.height / z1;
+      for (let i = 0; i < w; i++) {
+        const ax = PJ.cx + (x + i - camT.x) * s0, bx = PJ.cx + (x + i + 1 - camT.x) * s0, cx2 = PJ.cx + (x + i + 1 - camT.x) * s1, dx2 = PJ.cx + (x + i - camT.x) * s1;
+        groundPic(im, i * iw, j * ih, iw, ih, ax, bx, cx2, dx2, y0, y1);
+      }
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function hpBar(x, y, w, f) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const h = Math.max(3, w * 0.09);
+    ctx.fillStyle = '#000b'; ctx.fillRect(x - w / 2 - 1, y - 1, w + 2, h + 2);
+    ctx.fillStyle = UI.bad; ctx.fillRect(x - w / 2, y, w * clamp(f, 0, 1), h);
+  }
+  // The action event the player would talk to: in reach, favouring the one they face.
+  function nearestAction(any) {
+    let best = 1.05, ev = null;
+    for (const e of S.events) {
+      if (e.hidden || e.en || e.trigger !== 'action' || !e.page || (!any && !(e.page.commands || []).length)) continue;
+      const ex = clamp(S.fx, e.x - 0.5, e.x + (e.w || 1) - 0.5), ey = clamp(S.fy, e.y - 0.5, e.y + (e.h || 1) - 0.5);
+      const dx = ex - S.fx, dy = ey - S.fy, dl = Math.hypot(dx, dy) || 1, dd = Math.hypot(dx, dy) - (dx * S.aim.x + dy * S.aim.y) / dl * 0.45;
+      if (dd < best) { best = dd; ev = e; }
+    }
+    return ev;
+  }
+  function drawGround() {
+    const m = S.map, W = PJ.W, F = PJ.F, Hc = PC.height;
+    const zNear = Math.max(0.3, F * Hc / Math.max(1, PJ.H - PJ.Y + 2)), zFar = PC.fog + 8;
+    const yN = Math.min(m.h - 1, Math.floor(camT.y + PC.distance - zNear) + 1), yF = Math.max(0, Math.floor(camT.y + PC.distance - zFar));
+    const glyphs = [], grid = new Path2D();
+    // Under the tiles: the map's ground picture (one picture stretched over the whole map), else a ground
+    // colour (map "ground", then game perspective.ground; "none" leaves the background showing).
+    const gImg = pic(m.groundImage), gcol = m.ground || PC.ground, ground = gcol === 'none' ? null : gcol;
+    ctx.imageSmoothingEnabled = !!G.smooth;
+    for (let y = yF; y <= yN; y++) {
+      const z0 = camT.y + PC.distance - y, z1 = Math.max(0.3, z0 - 1);
+      if (z0 <= 0.3) continue;
+      const a = z0 - 0.5 <= PC.fog ? 1 : Math.max(0, 1 - (z0 - 0.5 - PC.fog) / 8); if (a <= 0) continue;
+      const s0 = F / z0, s1 = F / z1, y0 = PJ.Y + F * Hc / z0, y1 = PJ.Y + F * Hc / z1;
+      const hw = W / 2 / s1 + 1;
+      const x0 = Math.max(0, Math.floor(camT.x - hw)), x1 = Math.min(m.w - 1, Math.ceil(camT.x + hw));
+      ctx.globalAlpha = a;
+      for (let x = x0; x <= x1; x++) {
+        const c = look[y][x];
+        const ax = PJ.cx + (x - camT.x) * s0, bx = PJ.cx + (x + 1 - camT.x) * s0, cx2 = PJ.cx + (x + 1 - camT.x) * s1, dx2 = PJ.cx + (x - camT.x) * s1;
+        const fill = c.bg || (gImg ? null : ground);
+        if (fill) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = fill;
+          ctx.beginPath(); ctx.moveTo(ax - 0.4, y0 - 0.4); ctx.lineTo(bx + 0.4, y0 - 0.4); ctx.lineTo(cx2 + 0.4, y1 + 0.4); ctx.lineTo(dx2 - 0.4, y1 + 0.4); ctx.closePath(); ctx.fill();
+        }
+        if (gImg && !c.bg) { const gw = gImg.naturalWidth / m.w, gh = gImg.naturalHeight / m.h; groundPic(gImg, x * gw, y * gh, gw, gh, ax, bx, cx2, dx2, y0, y1); }
+        if (c.imgs) for (const t of c.imgs) { const im = picNow(t.img, t.fps); if (im) groundPic(im, 0, 0, im.naturalWidth, im.naturalHeight, ax, bx, cx2, dx2, y0, y1); }
+        if (c.ch) glyphs.push([c.ch, c.fg, (ax + bx + cx2 + dx2) / 4, (y0 + y1) / 2, 0.55 * (s0 + s1) / 2 / rcw, (y1 - y0) * 0.92 / rch, a]);
+        if (PC.grid) { grid.moveTo(dx2, y1); grid.lineTo(ax, y0); grid.lineTo(bx, y0); }
+      }
+    }
+    ctx.globalAlpha = 1; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (PC.grid) { ctx.strokeStyle = typeof PC.grid === 'string' ? PC.grid : 'rgba(255,255,255,0.07)'; ctx.lineWidth = 1; ctx.stroke(grid); }
+    ctx.font = `${REF}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const [ch, fg, x, y, kx, ky, a] of glyphs) { ctx.globalAlpha = a; letter(ch, fg, x, y, kx, ky); }
+    ctx.globalAlpha = 1; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function updateCam(dt) {
+    const tx = S.fx + 0.5, ty = S.fy + 0.5;
+    if (camSnap) { camT = { x: tx, y: ty }; camSnap = false; }
+    else { const f = 1 - Math.exp(-dt * 9); camT.x += (tx - camT.x) * f; camT.y += (ty - camT.y) * f; }
+    shakeT = Math.max(0, shakeT - dt);
+    SX = shakeT > 0 ? (Math.random() * 2 - 1) * shakeT * 40 : 0; SY = shakeT > 0 ? (Math.random() * 2 - 1) * shakeT * 30 : 0;
+  }
+  function hud() {
+    const p = S.party[0]; if (!p || G.hud === false || !combatOn()) return;
+    const w = Math.min(10, VW - 24);
+    text(1, 0, ` ♥ ${p.hp}/${p.mhp} `, UI.ink, '#14161cdd');
+    bar(1 + 4 + String(p.hp).length + String(p.mhp).length + 2, 0, w, p.hp, p.mhp, UI.hp);
+    const g = ` ${S.gold} G `; text(VW - g.length - 1, 0, g, UI.gold, '#14161cdd');
+  }
+
+  /* ---------- drawing ---------- */
+  function clear(bg) { for (let i = 0; i < buf.length; i++) buf[i] = [null, null, bg]; }
+  function putIn(b, W, H, x, y, ch, fg, bg) {
+    x |= 0; y |= 0; if (x < 0 || y < 0 || x >= W || y >= H) return;
+    const c = b[y * W + x];
+    if (bg) { c[2] = bg; c[0] = null; }
+    if (ch != null && ch !== '') { c[0] = ch === ' ' ? null : ch; c[1] = fg || UI.ink; }
+  }
+  const put = (x, y, ch, fg, bg) => putIn(buf, VW, VH, x, y, ch, fg, bg);
+  const mput = (x, y, ch, fg, bg) => putIn(mbuf, MW, MH, x, y, ch, fg, bg);
+  function text(x, y, s, fg, bg) { [...String(s)].forEach((c, i) => put(x + i, y, c === ' ' ? (bg ? ' ' : null) : c, fg, bg)); }
+  function box(x, y, w, h, title) {
+    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) {
+      const top = yy === y, bot = yy === y + h - 1, l = xx === x, r = xx === x + w - 1;
+      const ch = top && l ? '╭' : top && r ? '╮' : bot && l ? '╰' : bot && r ? '╯' : top || bot ? '─' : l || r ? '│' : ' ';
+      put(xx, yy, ch, UI.edge, UI.box);
+    }
+    if (title) text(x + 2, y, ` ${title} `, UI.acc, UI.box);
+  }
+  function bar(x, y, w, v, max, col) {
+    const n = Math.round(clamp(v / max, 0, 1) * w);
+    for (let i = 0; i < w; i++) put(x + i, y, i < n ? '█' : '░', i < n ? col : '#3a3d47');
+  }
+  // Scripts draw in screen cells. scr.camera is the map position of the screen's top-left corner
+  // (it can be fractional while smooth movement scrolls), and scr.toScreen(x, y) converts a map cell.
+  const scr = {
+    w: VW, h: VH, put, text, box, bar,
+    get camera() { return { x: cam.cx, y: cam.cy }; },
+    toScreen: (x, y) => { const p = proj(x + 0.5, y + 0.5); return p ? { x: Math.floor(p.x / cw), y: Math.floor(p.y / chh) } : { x: -999, y: -999 }; }
+  };
+
+  function updateCamera() {
+    const m = S.map;
+    const cx = m.w < VW ? -Math.floor((VW - m.w) / 2) : clamp(S.fx - Math.floor(VW / 2), 0, m.w - VW);
+    const cy = m.h < VH ? -Math.floor((VH - m.h) / 2) : clamp(S.fy - Math.floor(VH / 2), 0, m.h - VH);
+    cam = { cx, cy, bx: Math.floor(cx), by: Math.floor(cy) };
+  }
+  function drawMap() {
+    const m = S.map, bg = G.bg || '#0b0c10';
+    for (let i = 0; i < mbuf.length; i++) mbuf[i] = [null, null, bg];
+    if (!m) return;
+    updateCamera();
+    const { bx, by } = cam;
+    for (let sy = 0; sy < MH; sy++) for (let sx = 0; sx < MW; sx++) {
+      const x = sx + bx, y = sy + by;
+      if (x < 0 || y < 0 || x >= m.w || y >= m.h) continue;
+      for (const L of S.layers) { if (!L.visible) continue; const t = L.grid[y][x]; if (t) mput(sx, sy, t.ch, t.fg, t.bg); }
+    }
+    for (const e of S.events) {
+      if (e.hidden) continue;
+      if (e.art) artNow(e).forEach((row, j) => [...row].forEach((c, i) => { if (c !== ' ') mput(e.x + i - bx, e.y + j - by, c, e.fg, e.bg); }));
+      else if (e.ch) mput(e.x - bx, e.y - by, e.ch, e.fg, e.bg);
+    }
+  }
+  const snapPx = v => Math.round(v * dpr) / dpr;
+  function blit(b, W, ox, oy, under) {
+    for (let i = 0; i < b.length; i++) {
+      const [c, f, bg] = b[i]; if (!c && !bg) continue;
+      const x = (i % W) * cw + ox, y = ((i / W) | 0) * chh + oy;
+      // A script character with no background replaces the map glyph below it, as it did before.
+      const fill = bg || (c && under ? under(i % W, (i / W) | 0) : null);
+      if (fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, cw + 0.5, chh + 0.5); }
+      if (c) { ctx.fillStyle = f; ctx.fillText(c, x + cw / 2, y + chh / 2 + 1); }
+    }
+  }
+  function drawUI(u) {
+    if (u.type === 'msg') {
+      const y = VH - 6; box(0, y, VW, 6, u.speaker);
+      const t = u.pages[u.page].slice(0, Math.floor(u.shown));
+      t.split('\n').forEach((l, i) => text(2, y + 1 + i, l, UI.ink));
+      if (u.shown >= u.pages[u.page].length && Math.floor(S.tick / 20) % 2) put(VW - 3, y + 5, '▼', UI.acc);
+    } else if (u.type === 'choice') {
+      if (u.prompt) { const y = VH - 6; box(0, y, VW, 6, u.speaker); wrap(u.prompt, VW - 4).slice(0, 4).forEach((l, i) => text(2, y + 1 + i, l, UI.ink)); }
+      const w = Math.min(VW, Math.max(...u.options.map(o => o.length)) + 6), h = u.options.length + 2;
+      const x = VW - w, y = (u.prompt ? VH - 6 : VH) - h;
+      box(x, y, w, h);
+      u.options.forEach((o, i) => text(x + 2, y + 1 + i, (i === u.sel ? '▸ ' : '  ') + o, i === u.sel ? UI.acc : UI.ink));
+    } else if (u.type === 'menu') {
+      box(0, 0, 14, u.options.length + 2, 'Menu');
+      u.options.forEach((o, i) => text(2, 1 + i, (i === u.sel && !u.sub ? '▸ ' : '  ') + o, i === u.sel ? UI.acc : UI.ink));
+      box(0, u.options.length + 2, 14, 3); text(2, u.options.length + 3, `${S.gold} G`, UI.gold);
+      if (u.sub && u.sub.kind === 'items') {
+        const list = itemList(), w = VW - 15, h = Math.max(5, list.length + 4);
+        box(15, 0, w, h, 'Items');
+        if (!list.length) text(17, 1, 'Nothing yet.', UI.dim);
+        list.forEach((id, i) => { const it = D.items[id] || { name: id }; text(17, 1 + i, (i === u.sub.sel ? '▸ ' : '  ') + it.name, i === u.sub.sel ? UI.acc : UI.ink); text(15 + w - 6, 1 + i, '×' + S.inv[id], UI.dim); });
+        const note = u.sub.note || (list[u.sub.sel] && (D.items[list[u.sub.sel]] || {}).desc) || '';
+        text(17, h - 2, note.slice(0, w - 4), UI.dim);
+      }
+      if (u.sub && u.sub.kind === 'party') {
+        const w = VW - 15; box(15, 0, w, S.party.length * 3 + 2, 'Party');
+        S.party.forEach((a, i) => {
+          const y = 1 + i * 3;
+          put(17, y, a.ch, a.fg); text(19, y, `${a.name}  Lv ${a.lvl}`, UI.ink);
+          text(19, y + 1, `HP ${a.hp}/${a.mhp}`, UI.dim); bar(31, y + 1, Math.max(4, w - 20), a.hp, a.mhp, UI.hp);
+          text(Math.min(15 + w - 20, 19 + 26), y, `ATK ${a.atk} DEF ${a.def}`, UI.dim);
+        });
+      }
+    } else if (u.type === 'shop') {
+      const w = Math.min(VW, 34), h = u.ids.length + 5, x = Math.floor((VW - w) / 2), y = 1;
+      box(x, y, w, h, 'Shop');
+      u.ids.forEach((id, i) => { const it = D.items[id]; text(x + 2, y + 1 + i, (i === u.sel ? '▸ ' : '  ') + it.name, i === u.sel ? UI.acc : UI.ink); text(x + w - 8, y + 1 + i, `${it.price || 0} G`, UI.gold); });
+      text(x + 2, y + 1 + u.ids.length, (u.sel === u.ids.length ? '▸ ' : '  ') + 'Leave', u.sel === u.ids.length ? UI.acc : UI.ink);
+      text(x + 2, y + h - 2, `Gold: ${S.gold}`, UI.gold);
+      const it = D.items[u.ids[u.sel]];
+      box(0, VH - 4, VW, 4); text(2, VH - 3, ((it && it.desc) || u.note || '').slice(0, VW - 4), UI.ink);
+      if (it && u.note) text(2, VH - 2, u.note.slice(0, VW - 4), UI.dim);
+    } else if (u.type === 'battle') {
+      clear('#0d0e13');
+      const E = u.E, art = E.frames ? artNow(E) : E.art && E.art.length ? E.art : [E.ch || '?'];
+      const aw = Math.max(...art.map(l => [...l].length)), ax = Math.floor((VW - aw) / 2) + (u.shake > 0 ? (S.tick % 4 < 2 ? 1 : -1) : 0);
+      const ay = Math.max(1, Math.floor((VH - 11 - art.length - 3) / 2));
+      if (E.hp > 0 || u.shake > 0) art.forEach((l, i) => text(ax, ay + i, l, u.shake > 0 && S.tick % 4 < 2 ? '#ffffff' : (E.fg || UI.bad)));
+      text(Math.floor((VW - E.name.length) / 2), ay + art.length + 1, E.name, UI.ink);
+      bar(Math.floor((VW - 16) / 2), ay + art.length + 2, 16, E.hp, E.mhp, UI.bad);
+      const ly = VH - 11, py = VH - 6, pw = VW - 16;
+      box(0, ly, VW, 5);
+      u.log.forEach((l, i) => text(2, ly + 1 + i, l.slice(0, VW - 4), i === u.log.length - 1 ? UI.ink : UI.dim));
+      box(0, py, pw, 6, 'Party');
+      S.party.slice(0, 4).forEach((a, i) => {
+        const y = py + 1 + i, hurt = u.hurt > 0 && S.tick % 4 < 2, bw = Math.max(4, pw - 22);
+        text(2, y, a.name.slice(0, 9), a.hp > 0 ? (hurt ? UI.bad : UI.ink) : UI.dim);
+        bar(12, y, bw, a.hp, a.mhp, UI.hp); text(13 + bw, y, `${a.hp}/${a.mhp}`, UI.dim);
+      });
+      if (u.menu) {
+        const m = u.menu, x = VW - 16;
+        box(x, py, 16, 6, m.m.name.slice(0, 10));
+        m.options.forEach((o, i) => text(x + 2, py + 1 + i, (i === m.sel && !m.items ? '▸ ' : '  ') + o, i === m.sel ? UI.acc : UI.ink));
+        if (m.items) {
+          const w = 26, h = Math.max(3, m.items.list.length + 2);
+          box(VW - w, py - h, w, h, 'Use');
+          if (!m.items.list.length) text(VW - w + 2, py - h + 1, 'No usable items', UI.dim);
+          m.items.list.forEach((id, i) => text(VW - w + 2, py - h + 1 + i, (i === m.items.sel ? '▸ ' : '  ') + D.items[id].name + ' ×' + S.inv[id], i === m.items.sel ? UI.acc : UI.ink));
+        }
+      }
+    } else if (u.type === 'title' || u.type === 'gameover') {
+      clear(G.bgImage ? null : (G.bg || '#0b0c10'));
+      const t = u.type === 'title' ? (G.title || 'Untitled') : 'GAME OVER';
+      const y = Math.floor(VH / 2) - 3;
+      text(Math.floor((VW - t.length) / 2), y, t, u.type === 'title' ? UI.acc : UI.bad);
+      text(Math.floor((VW - t.length) / 2), y + 1, '─'.repeat(t.length), UI.edge);
+      if (u.type === 'title') u.options.forEach((o, i) => { const s = (i === u.sel ? '▸ ' : '  ') + o; text(Math.floor((VW - 12) / 2), y + 3 + i, s, i === u.sel ? UI.acc : UI.ink); });
+      else text(Math.floor((VW - 22) / 2), y + 3, 'Press Z to return', UI.dim);
+      const help = 'Arrows/WASD move · Z act · X menu';
+      text(Math.floor((VW - help.length) / 2), VH - 2, help, UI.dim);
+    }
+  }
+  /* The backdrop behind the world: a colour (map "bg", else game "bg") and optionally a picture (map
+     "bgImage", else game "bgImage") that covers the screen ("bgMode": "cover", the default, "tile" to
+     repeat it, or "stretch"). The ground is drawn over it; cells and areas with no ground show it. */
+  const bgPat = {};
+  function drawBackground(m) {
+    const W = VW * cw, H = VH * chh;
+    ctx.fillStyle = (m && m.bg) || G.bg || '#0b0c10'; ctx.fillRect(0, 0, W, H);
+    const src = (m && m.bgImage) || G.bgImage, im = pic(src); if (!im) return;
+    const mode = (m && m.bgMode) || G.bgMode || 'cover';
+    ctx.imageSmoothingEnabled = !!G.smooth;
+    if (mode === 'tile') {
+      const k = Math.max(1, Math.round(chh / 8)) / 2;   // scale small tiles up so they read at any window size
+      const pat = bgPat[src] || (bgPat[src] = ctx.createPattern(im, 'repeat'));
+      ctx.setTransform(dpr * k, 0, 0, dpr * k, 0, 0); ctx.fillStyle = pat; ctx.fillRect(0, 0, W / k, H / k);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); return;
+    }
+    if (mode === 'stretch') { ctx.drawImage(im, 0, 0, W, H); return; }
+    const s = Math.max(W / im.naturalWidth, H / im.naturalHeight);
+    ctx.drawImage(im, (W - im.naturalWidth * s) / 2, (H - im.naturalHeight * s) / 2, im.naturalWidth * s, im.naturalHeight * s);
+  }
+  function render(dt) {
+    const top = uiStack[uiStack.length - 1];
+    const full = top && (top.type === 'title' || top.type === 'gameover' || top.type === 'battle');
+    clear(null);
+    proj = PV ? proj3 : projFlat;
+    if (!full && !PV) drawMap();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawBackground(full ? null : S.map);
+    let under = null;
+    if (!full && S.map) {
+      if (PV) { setupProj(); drawGround(); drawActors(dt); }
+      else {
+        // map, shifted by the fractional part of the camera
+        const fx = cam.cx - cam.bx, fy = cam.cy - cam.by;
+        ctx.font = `${FS}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        blit(mbuf, MW, snapPx(-fx * cw + SX), snapPx(-fy * chh + SY));
+        under = (sx, sy) => { const c = mbuf[(sy + Math.round(fy)) * MW + sx + Math.round(fx)]; return (c && c[2]) || G.bg || '#0b0c10'; };
+        drawActors(dt);
+      }
+      emit('draw', scr);
+      if (!top) hud();
+    }
+    for (const u of uiStack) drawUI(u);
+    if (flash) { const t = ` ${flash.t} `; text(Math.floor((VW - t.length) / 2), 1, t, UI.box, UI.gold); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = `${FS}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    blit(buf, VW, 0, 0, under);
+  }
+
+  /* ---------- co-op: one host runs the world, guests join with a link ----------
+     The host's game is the real one: it runs the enemies on its map (they chase whichever player is
+     nearest), decides hits on enemies, and is the keeper of shared progress (switches, variables, self
+     switches, kills). Each guest runs its own player locally (so moving feels instant), sends where it is
+     15 times a second, and copies the host's enemies while it's on the host's map. Gold, items, levels and
+     saves stay personal. Messages (all small JSON):
+       p  player state      everyone -> host -> everyone      g  progress changes   both ways (host relays)
+       w  host's enemies    host -> guests                    hit  a guest's hit on an enemy -> host
+       hurt  an enemy hit a guest  host -> that guest         reward  gold/exp for a guest's kill
+       hi  welcome (name, colour, where the host is, all progress)   left  a player went */
+  const COLORS = ['#ff6b3d', '#7aa2ff', '#7ed957', '#ffe066', '#e88ad8', '#6be0d8', '#ffffff', '#c9a46a'];
+  const PROG = ['switches', 'vars', 'self', 'killed'];
+  let NET = null, coopT = 0, coopG = 0, coopBase = null, coopIx = 1, hostWorld = null;
+  const R = {};                       // other players by id: {name, color, mapId, x, y, tx, ty, face, anim, hp, mhp, dead, busy, fig, img, imgH}
+  const welcomed = new Set(), coopNames = {};
+  const coopLive = () => !!(NET && NET.peers().length);
+  const coopFollow = () => !!(NET && NET.role === 'guest' && hostWorld && hostWorld.map === S.mapId && performance.now() - hostWorld.at < 1500);
+  const coopHosting = () => !!(NET && NET.role === 'host');
+  function coopEmit() { coopApi.onChange && coopApi.onChange(coopApi.info()); }
+  function progBase() { const b = {}; for (const c of PROG) { b[c] = {}; for (const k in S[c] || {}) b[c][k] = JSON.stringify(S[c][k]); } return b; }
+  function meMsg() {
+    const p = S.party[0] || {};
+    return { t: 'p', id: NET.me, name: coopApi.name, color: coopApi.color, mapId: S.mapId, x: +S.fx.toFixed(3), y: +S.fy.toFixed(3), face: S.face,
+      an: S.anim.name, at: +S.anim.t.toFixed(3), hp: p.hp, mhp: p.mhp, dead: !!S.cb.dead, busy: !!(S.busy || uiStack.length), fig: p.figure, img: p.img, imgH: p.height };
+  }
+  function gotPlayer(m) {
+    if (!m.id || m.id === NET.me) return;
+    let r = R[m.id];
+    if (!r || r.mapId !== m.mapId || Math.hypot(r.x - m.x, r.y - m.y) > 4) r = R[m.id] = Object.assign(r || {}, { x: m.x, y: m.y, anim: { name: m.an, t: m.at } });
+    Object.assign(r, { name: m.name, color: m.color, mapId: m.mapId, tx: m.x, ty: m.y, face: m.face, hp: m.hp, mhp: m.mhp, dead: m.dead, busy: m.busy, fig: m.fig, img: m.img, imgH: m.imgH, seen: performance.now() });
+    if (r.anim.name !== m.an || Math.abs(r.anim.t - m.at) > 0.3) r.anim = { name: m.an, t: m.at };
+  }
+  function applyProg(d) {
+    for (const c of PROG) for (const k in (d[c] || {})) { S[c][k] = d[c][k]; if (coopBase) coopBase[c][k] = JSON.stringify(d[c][k]); }
+    refresh();
+    // an enemy killed by someone else while I'm on another map: hide it when I get there (setupEnemy checks S.killed)
+  }
+  function onNet(from, m) {
+    if (!m || typeof m !== 'object' || !S) return;
+    const host = NET.role === 'host';
+    if (m.t === 'p') { if (host) { m.id = from; NET.peers().forEach(id => id !== from && NET.send(m, id)); } gotPlayer(m); return; }
+    coopApi.stats[m.t] = (coopApi.stats[m.t] || 0) + 1;
+    if (m.t === 'g') { applyProg(m.d || {}); if (host) NET.peers().forEach(id => id !== from && NET.send(m, id)); return; }
+    if (m.t === 'left') { delete R[m.id]; if (m.name) flashMsg(`${m.name} left`); return; }
+    if (host) {
+      if (m.t === 'hit') {
+        const ev = S.mapId === m.map && S.events.find(e => e.id === m.ev && e.en && !e.en.dead && !e.en.gone);
+        if (!ev) return;
+        const en = ev.en; en.hp -= Math.max(0, m.dmg | 0); en.flash = 0.14; en.hurt = 0.22; en.state = 'idle'; en.cd = Math.max(en.cd, 0.4);
+        en.kb = { x: +m.kx || 0, y: +m.ky || 0 };
+        popText(ev.fx, ev.fy, String(m.dmg | 0), '#ffffff');
+        if (en.hp <= 0) killEnemy(ev, from);
+      }
+      return;
+    }
+    // guest
+    if (m.t === 'hi') {
+      coopApi.name = m.name; coopApi.color = m.color;
+      uiStack.length = 0; timers.length = 0;
+      S = fresh();
+      for (const c of PROG) S[c] = Object.assign({}, (m.prog || {})[c]);
+      if (S.party[0] && !S.party[0].img) S.party[0].color = m.color;
+      loadMap(m.map, m.x, m.y);
+      coopBase = progBase();
+      emit('start');
+      flashMsg(`Joined ${m.host || 'the host'}'s game`);
+      coopEmit();
+    }
+    if (m.t === 'w') { hostWorld = { map: m.map, en: m.en, at: performance.now() }; return; }
+    if (m.t === 'hurt') { hurtPlayer(m.dmg, m.x, m.y); return; }
+    if (m.t === 'reward') { if (m.gold) { S.gold += m.gold; popText(m.x, m.y - 0.7, `+${m.gold} G`, UI.gold); } if (m.exp) gainExp(m.exp); return; }
+  }
+  function onPeer(id, joined) {
+    if (NET.role === 'host') {
+      if (joined) { coopNames[id] = 'P' + (++coopIx); return coopEmit(); }   // welcomed in coopTick once the host is in a map
+      const name = (R[id] && R[id].name) || coopNames[id]; delete R[id]; welcomed.delete(id);
+      NET.send({ t: 'left', id, name });
+      if (name) flashMsg(`${name} left`);
+    } else if (!joined) {   // lost the host: carry on alone
+      for (const k in R) delete R[k];
+      hostWorld = null; flashMsg('The host left. You are playing alone now.');
+      NET.close(); NET = null;
+    }
+    coopEmit();
+  }
+  // which player an enemy goes for: the nearest one on this map who can be hit
+  function enemyTarget(ev) {
+    let best = { fx: S.fx, fy: S.fy, ok: !S.busy && !S.cb.dead && !uiStack.length, remote: null }, bd = best.ok ? Math.hypot(S.fx - ev.fx, S.fy - ev.fy) : Infinity;
+    if (coopHosting()) for (const id in R) {
+      const r = R[id]; if (r.mapId !== S.mapId || r.dead || r.busy) continue;
+      const d = Math.hypot(r.tx - ev.fx, r.ty - ev.fy);
+      if (d < bd) { bd = d; best = { fx: r.tx, fy: r.ty, ok: true, remote: id }; }
+    }
+    return best;
+  }
+  // guest, on the host's map: enemies go where the host says
+  function followEnemies(dt) {
+    const rows = hostWorld.en || [], k = 1 - Math.exp(-dt * 14);
+    let gone = false;
+    for (const ev of S.events) {
+      const en = ev.en; if (!en || (en.gone && !rows.find(r => r[0] === ev.id))) continue;
+      const r = rows.find(r => r[0] === ev.id);
+      en.flash = Math.max(0, en.flash - dt); ev.anim.t += dt;
+      if (!r) continue;
+      const [, fx, fy, face, an, , hp, mhp, state, dead, eg] = r;
+      if (Math.hypot(fx - ev.fx, fy - ev.fy) > 3) { ev.fx = fx; ev.fy = fy; } else { ev.fx += (fx - ev.fx) * k; ev.fy += (fy - ev.fy) * k; }
+      ev.x = Math.round(ev.fx); ev.y = Math.round(ev.fy); ev.face = face;
+      if (ev.anim.name !== an) ev.anim = { name: an, t: 0 };
+      if (hp < en.hp) en.flash = Math.max(en.flash, 0.12);
+      en.hp = hp; en.mhp = mhp; en.state = state;
+      if (dead && !en.dead) { en.dead = true; en.t = 0; }
+      if (dead) en.t += dt;
+      if (eg && !en.gone) { en.gone = true; gone = true; }
+    }
+    if (gone) refresh();
+  }
+  function coopTick(dt) {
+    if (!NET) return;
+    for (const id in R) {   // smooth the other players towards where they said they are
+      const r = R[id], k = 1 - Math.exp(-dt * 12);
+      r.x += (r.tx - r.x) * k; r.y += (r.ty - r.y) * k; r.anim.t += dt;
+      if (performance.now() - r.seen > 8000) delete R[id];
+    }
+    if (!S.map) return;
+    if (coopHosting()) for (const id of NET.peers()) if (!welcomed.has(id)) {
+      welcomed.add(id);
+      const color = COLORS[(Object.keys(coopNames).indexOf(id) + 1) % COLORS.length];
+      const prog = {}; for (const c of PROG) prog[c] = S[c];
+      NET.send({ t: 'hi', name: coopNames[id], color, host: coopApi.name, map: S.mapId, x: S.px, y: S.py, prog }, id);
+      flashMsg(`${coopNames[id]} joined`);
+    }
+    if (!coopLive()) return;
+    if (!coopBase) coopBase = progBase();
+    coopT += dt; coopG += dt;
+    if (coopT >= 1 / 15) {
+      coopT = 0;
+      NET.send(meMsg());
+      if (coopHosting()) NET.send({ t: 'w', map: S.mapId, en: S.events.filter(e => e.en && !(e.en.gone && !e.en.dead)).map(e => {
+        const en = e.en; return [e.id, +e.fx.toFixed(3), +e.fy.toFixed(3), e.face, e.anim.name, 0, en.hp, en.mhp, en.state, !!en.dead, !!en.gone]; }) });
+    }
+    if (coopG >= 0.25) {   // progress that changed here since last time
+      coopG = 0;
+      const d = {}; let any = false;
+      for (const c of PROG) for (const k in S[c]) { const j = JSON.stringify(S[c][k]); if (coopBase[c][k] !== j) { coopBase[c][k] = j; (d[c] = d[c] || {})[k] = S[c][k]; any = true; } }
+      if (any) NET.send({ t: 'g', d });
+    }
+  }
+  function drawOthers(items) {
+    for (const id in R) {
+      const r = R[id]; if (r.mapId !== S.mapId) continue;
+      items.push({ d: r.y + 0.5, f: () => {
+        const im = r.img && picNow(r.img, 6);
+        const rig = r.fig === false ? null : rigOf(r.fig);
+        const o = { face: r.face, anim: r.anim, breathe: true, alpha: r.dead ? 0.5 : 1 };
+        const q = im ? drawSprite(im, r.imgH, r.x + 0.5, r.y + 0.5, o) : rig ? drawFig(rig, r.anim, r.x + 0.5, r.y + 0.5, r.face, { color: r.color, alpha: o.alpha }) : null;
+        const p = proj(r.x + 0.5, r.y + 0.5); if (!p) return;
+        const top = q ? q.top : p.y - p.s * 1.6, cx = q ? (q.px != null ? q.px : q.x) : p.x;
+        const fs = clamp(p.s * 0.22, 9, 16);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.font = `bold ${fs}px ${FONT}`; ctx.textAlign = 'center';
+        ctx.fillStyle = '#000a'; ctx.fillText(r.name || '?', cx + 1, top - fs * 0.7 + 1);
+        ctx.fillStyle = r.color || UI.ink; ctx.fillText(r.name || '?', cx, top - fs * 0.7);
+        if (r.hp < r.mhp) hpBar(cx, top - fs * 0.15, p.s * 0.6, r.hp / r.mhp);
+      } });
+    }
+  }
+  // messages can arrive while the connection is still being set up: hold them until NET is ready
+  let early = [];
+  const hand = { onMsg: (f, m) => (NET ? onNet(f, m) : early.push(() => onNet(f, m))), onPeer: (id, j) => (NET ? onPeer(id, j) : early.push(() => onPeer(id, j))) };
+  async function connect(o) {
+    early = [];
+    NET = await StickNet.open(Object.assign(o, hand));
+    const q = early; early = []; q.forEach(f => f());
+  }
+  // the API play.html (and scripts, as game.coop) use
+  const coopApi = {
+    name: 'P1', color: null, onChange: null, stats: {},
+    async host(o = {}) {
+      if (NET) return NET.id;
+      await connect({ host: true, local: o.local });
+      coopApi.name = 'P1'; coopApi.color = null; coopBase = null; coopEmit();
+      return NET.id;
+    },
+    async join(id) {
+      if (NET) NET.close();
+      await connect({ join: id });
+      coopEmit();
+      return NET.id;
+    },
+    leave() { if (!NET) return; NET.close(); NET = null; for (const k in R) delete R[k]; hostWorld = null; welcomed.clear(); coopEmit(); },
+    info: () => ({ role: NET ? NET.role : null, room: NET ? NET.id : null, me: coopApi.name, players: Object.values(R).map(r => ({ name: r.name, map: r.mapId, color: r.color })), peers: NET ? NET.peers().length : 0 }),
+    get players() { return R; }
+  };
+
+  /* ---------- loop ---------- */
+  function frame(t) {
+    if (stopped) return;
+    let dt = Math.min(0.1, (t - last) / 1000 || 0); last = t;
+    S.tick++;
+    for (let i = timers.length - 1; i >= 0; i--) { timers[i].t -= dt; if (timers[i].t <= 0) { const r = timers[i].r; timers.splice(i, 1); r(); } }
+    if (flash && (flash.life -= dt) <= 0) flash = null;
+    const top = uiStack[uiStack.length - 1];
+    if (top && top.type === 'msg') top.shown = Math.min(top.pages[top.page].length, top.shown + dt * 70);
+    if (top && top.type === 'battle') { top.shake = Math.max(0, top.shake - dt); top.hurt = Math.max(0, top.hurt - dt); }
+    S.moveCd -= dt;
+    if (S.pendingAuto && !S.busy && !top) runAutos();
+    S.moving = false;
+    if (!top && !S.busy && S.map && !S.cb.dead && S.cb.act !== 'dodge') updateMovement(dt);
+    if (hitstop > 0) { hitstop -= dt; dt *= 0.08; }
+    if (!top && S.map) updatePlayer(dt);
+    if (S.map && (!top || coopLive())) updateEnemies(dt);   // with friends in the room the world doesn't pause for your menus
+    coopTick(dt);
+    if (S.map) { updateEvents(dt); updateCam(dt); }
+    emit('update', dt);
+    render(dt);
+    raf = requestAnimationFrame(frame);
+  }
+  function resize(fs) {
+    if (fs) FS = fs;
+    dpr = window.devicePixelRatio || 1;
+    ctx.font = `${FS}px ${FONT}`;
+    cw = Math.ceil(ctx.measureText('M').width); chh = Math.round(FS * 1.3);
+    ctx.font = `${REF}px ${FONT}`; rcw = ctx.measureText('M').width; rch = REF * 1.3;
+    UX = 2 * cw / chh;
+    canvas.width = VW * cw * dpr; canvas.height = VH * chh * dpr;
+    canvas.style.width = VW * cw + 'px'; canvas.style.height = VH * chh + 'px';
+  }
+
+  /* ---------- boot ---------- */
+  S = fresh();
+  preloadAll();
+  for (const sc of project.scripts || []) {
+    try { new Function('game', sc.code)(game); }
+    catch (e) { report(`Script ${sc.path}: ${e && e.message || e}`); }
+  }
+  resize();
+  if (opts.startAt) newGame(opts.startAt); else title();
+  const target = opts.keyTarget || window;
+  target.addEventListener('keydown', onKey);
+  target.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', () => held.clear());
+  raf = requestAnimationFrame(frame);
+  return {
+    game, resize,
+    stop() { coopApi.leave(); stopped = true; cancelAnimationFrame(raf); target.removeEventListener('keydown', onKey); target.removeEventListener('keyup', onKeyUp); },
+    coop: coopApi,
+    get state() { return S; }, cellSize: () => ({ cw, chh }), view: { w: VW, h: VH }
+  };
+}
+root.GWRuntime = { start, FONT };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
+(async () => {
+  const c = document.getElementById('c'), err = document.getElementById('err');
+  let project, opts = {};
+  try {
+    if (window.__GW_PROJECT__) project = window.__GW_PROJECT__;
+    else if (window.gwPlay) { const r = await window.gwPlay.load(); project = r.project; opts.startAt = r.startAt || null; }
+  } catch (e) { err.textContent = 'Could not load the project: ' + (e && e.message || e); return; }
+  if (!project) { err.textContent = 'No project to play.'; return; }
+  if (project.game && project.game.title) document.title = project.game.title;
+  const v = (project.game && project.game.view) || { w: 40, h: 20 };
+  const m = document.createElement('canvas').getContext('2d');
+  m.font = '100px ' + GWRuntime.FONT;
+  const ratio = m.measureText('M').width / 100;
+  const fit = () => Math.max(10, Math.floor(Math.min(innerWidth / (v.w * ratio + 0.5), innerHeight / (v.h * 1.3))) - 1);
+  const rt = GWRuntime.start(c, project, {
+    ...opts, fontSize: fit(),
+    onError: msg => { err.textContent += msg + '\n'; if (window.gwPlay) window.gwPlay.reportError(msg); }
+  });
+  window.__rt = rt;
+  coopUi(rt, project);
+  addEventListener('resize', () => rt.resize(fit()));
+  c.focus();
+})();
+
+/* Co-op panel: Host makes a room and a link; opening the link (?join=room) joins it. */
+function coopUi(rt, project) {
+  const $ = s => document.querySelector(s), btn = $('#co-b'), pan = $('#co-p'), co = rt.coop;
+  const q = new URLSearchParams(location.search), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const share = project.game && project.game.share && project.game.share.url;
+  const base = /^https?:$/.test(location.protocol) ? location.origin + location.pathname : share || null;
+  let err = '';
+  const link = () => { const i = co.info(); return i.room && base ? base + '?join=' + encodeURIComponent(i.room) : null; };
+  function draw() {
+    const i = co.info();
+    btn.classList.toggle('live', !!i.role);
+    btn.textContent = i.role ? `👥 ${i.role === 'host' ? 'Hosting' : 'Joined'} · ${i.peers + (i.role === 'host' ? 1 : i.players.length + 1)}` : '👥 Co-op';
+    const who = i.players.length ? '<ul>' + i.players.map(p => `<li style="color:${esc(p.color || '#ece9e2')}">${esc(p.name)}</li>`).join('') + '</ul>' : '';
+    if (!i.role) pan.innerHTML = `<h3>Play together</h3><p>Host a room and send the link to friends. They open it in their browser and appear in your world. Your game runs the world, so keep it open.</p>${base ? '' : '<p id="co-err">Publish this game with 🔗 Share in the editor first: the link sends friends to the published game.</p>'}<button id="co-host">Host a room</button><button class="sec" id="co-x">Close</button><p id="co-err">${esc(err)}</p>`;
+    else if (i.role === 'host') pan.innerHTML = `<h3>You're hosting (${esc(i.me)})</h3>${link() ? `<p>Send this link. Anyone who opens it joins you:</p><input id="co-l" readonly value="${esc(link())}"><button id="co-c">Copy link</button>` : '<p>Room open, but there is no link: publish the game with 🔗 Share first.</p>'}<button class="sec" id="co-leave">Close the room</button><p>${i.peers ? 'Playing with:' : 'Nobody has joined yet.'}</p>${who}<p>Progress (switches, quests, kills) is shared. Gold, items and saves are each player's own.</p>`;
+    else pan.innerHTML = `<h3>Playing in a friend's world (as ${esc(i.me)})</h3>${who}<button class="sec" id="co-leave">Leave and play alone</button>`;
+    const on = (id, f) => { const e = $('#' + id); if (e) e.onclick = f; };
+    on('co-host', async () => { err = ''; pan.innerHTML = '<p>Opening a room…</p>'; try { await co.host({ local: q.get('coop') === 'local' }); } catch (e) { err = e.message || String(e); } draw(); });
+    on('co-x', () => { pan.hidden = true; $('#c').focus(); });
+    on('co-c', () => { navigator.clipboard.writeText(link()).then(() => { $('#co-c').textContent = 'Copied'; }); });
+    on('co-leave', () => { co.leave(); draw(); });
+  }
+  btn.onclick = () => { pan.hidden = !pan.hidden; draw(); if (pan.hidden) $('#c').focus(); };
+  co.onChange = draw;
+  const room = q.get('join');
+  if (room) {
+    pan.hidden = false; pan.innerHTML = '<p>Joining your friend\'s game…</p>';
+    co.join(room).then(() => { pan.hidden = true; draw(); $('#c').focus(); })
+      .catch(e => { err = (e.message || String(e)) + ' You can still play on your own.'; co.leave(); draw(); pan.querySelector('h3').textContent = "Couldn't join"; });
+  }
+  draw();
+}
+</script>
+</body>
+</html>
