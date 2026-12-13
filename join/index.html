@@ -669,6 +669,7 @@ function start(canvas, project, opts = {}) {
       party: (G.party || []).map(mkActor).filter(Boolean),
       busy: false, moveCd: 0, tick: 0, pendingAuto: false,
       face: 1, aim: { x: 0, y: 1 }, anim: { name: 'idle', t: 0 }, moving: false, killed: {}, skills: {}, cut: {}, built: {}, worlds: {}, gather: null, placing: null, hot: [null, null, null, null, null, null],
+      clock: G.daynight && G.daynight.start != null ? +G.daynight.start : 0.3,
       cb: { act: null, t: 0, cd: 0, dcd: 0, iv: 0, hurt: 0, hit: false, dx: 0, dy: 0, dead: false }, kb: { x: 0, y: 0 }
     };
   }
@@ -708,6 +709,7 @@ function start(canvas, project, opts = {}) {
     applyWorld();
     for (const ev of S.events) setupEnemy(ev);
     swarmStart(m.swarm);
+    nightWas = null; nightNext = 3;
     camSnap = true;
     S.pendingAuto = true;
     emit('mapLoad', m);
@@ -799,6 +801,7 @@ function start(canvas, project, opts = {}) {
       ev.color = (page && page.color) || d.color || null;
       ev.scale = +((page && page.scale) || d.scale) || 1;
       ev.flat = !!((page && page.flat) || d.flat);
+      ev.light = +((page && page.light) || d.light) || 0;   // radius in tiles of light at night
       if (ev.rig && !ev.hidden) ev.solid = wantSolid !== false;
       if (d.enemy) {   // enemies look like their database entry unless the event says otherwise
         const E = D.enemies[d.enemy] || {};
@@ -815,6 +818,7 @@ function start(canvas, project, opts = {}) {
         ev.fitW = !ev.imgH;   // no height given: the picture is as wide as the footprint
         if (wantSolid == null) ev.solid = !ev.hidden && F.solid !== false && !F.flat;
         ev.fflat = !!F.flat;
+        if (!ev.light && +F.light > 0) ev.light = +F.light;
         if (F.door) { const open = !!S.self[doorKey(ev)]; ev.door = true; ev.img = imgSrc(open && F.imgOpen ? F.imgOpen : F.img) || ev.img; ev.solid = !ev.hidden && !open; }
         const cmds = (page && page.commands) || [];
         if (!(page && page.trigger) && !d.trigger) ev.trigger = cmds.length || F.door ? 'action' : 'none';
@@ -882,6 +886,7 @@ function start(canvas, project, opts = {}) {
     if ('wait' in c) return wait(c.wait);
     if ('music' in c) { setMusic(c.music); return; }
     if ('sound' in c) { sfx(c.sound); return; }
+    if ('time' in c) { const v = c.time, k = { night: 0, midnight: 0, dawn: 0.22, morning: 0.3, day: 0.5, noon: 0.5, dusk: 0.76, evening: 0.76 }; S.clock = typeof v === 'string' && v in k ? k[v] : (((+v || 0) % 1) + 1) % 1; nightWas = isNight(); return; }
     if ('swarm' in c) { swarmStart(c.swarm === true ? S.map && S.map.swarm : c.swarm, true); return; }
     if ('ending' in c) { await ending(c.ending === true ? {} : c.ending || {}); return 'end'; }
     if ('erase' in c) { if (ev) { ev.removed = true; refresh(); } return; }
@@ -967,7 +972,7 @@ function start(canvas, project, opts = {}) {
   function saveGame() {
     try {
       localStorage.setItem('gw-save:' + (G.title || 'game'), JSON.stringify({
-        mapId: S.mapId, px: S.px, py: S.py, dir: S.dir, switches: S.switches, vars: S.vars, self: S.self, gold: S.gold, inv: S.inv, party: S.party, killed: S.killed, skills: S.skills, cut: S.cut, built: S.built, worlds: S.worlds, hot: S.hot
+        mapId: S.mapId, px: S.px, py: S.py, dir: S.dir, switches: S.switches, vars: S.vars, self: S.self, gold: S.gold, inv: S.inv, party: S.party, killed: S.killed, skills: S.skills, cut: S.cut, built: S.built, worlds: S.worlds, hot: S.hot, clock: S.clock
       }));
       return true;
     } catch { return false; }
@@ -978,7 +983,7 @@ function start(canvas, project, opts = {}) {
       const d = JSON.parse(localStorage.getItem('gw-save:' + (G.title || 'game')));
       if (!d) return false;
       uiStack.length = 0;
-      S = fresh(); Object.assign(S, { switches: d.switches, vars: d.vars, self: d.self, gold: d.gold, inv: d.inv, party: d.party, dir: d.dir, killed: d.killed || {}, skills: d.skills || {}, cut: d.cut || {}, built: d.built || {}, worlds: d.worlds || {}, hot: Array.isArray(d.hot) ? d.hot : [null, null, null, null, null, null] });
+      S = fresh(); Object.assign(S, { switches: d.switches, vars: d.vars, self: d.self, gold: d.gold, inv: d.inv, party: d.party, dir: d.dir, killed: d.killed || {}, skills: d.skills || {}, cut: d.cut || {}, built: d.built || {}, worlds: d.worlds || {}, hot: Array.isArray(d.hot) ? d.hot : [null, null, null, null, null, null] }); if (typeof d.clock === 'number') S.clock = d.clock;
       loadMap(d.mapId, d.px, d.py);
       runAutos();
       return true;
@@ -1108,6 +1113,8 @@ function start(canvas, project, opts = {}) {
     save: saveGame, load: loadGame, log: (...a) => console.log(...a),
     // stick-figure action
     attack: () => attack(), dodge: () => dodge(),
+    get time() { return S.clock; }, set time(v) { S.clock = (((+v || 0) % 1) + 1) % 1; },
+    get night() { return isNight(); }, get dark() { return darkness(); }, lightAt: (x, y) => !!lightAt(x, y),
     get world() { return WG && S.map && S.map.world ? { seed: WG.seed, size: WG.size, land: WG.land, chunks: chunksDone.size, awake: chunksAwake.size, biome: (x, y) => WG.biome(x, y) } : null; },
     equip: id => equip(id), get weapon() { const it = weaponItem(); return it ? it.id : null; }, get weaponInfo() { return W(); }, get shots() { return shots.length; },
     skill: id => ({ level: skillLevel(id), xp: S.skills[id] || 0, next: D.skills[id] ? xpAt(D.skills[id], skillLevel(id) + 1) : 0 }),
@@ -1470,13 +1477,31 @@ function start(canvas, project, opts = {}) {
       if (en.dead) { en.t += dt; if (en.t > Stick.animLength(ev.rig, 'die') + 0.9) { en.gone = true; refresh(); } continue; }
       if (ev.hidden) continue;
       const tg = enemyTarget(ev), E = en.E, dx = tg.fx - ev.fx, dy = tg.fy - ev.fy, d = Math.hypot(dx, dy);
+      const fears = !!(ev.def.night || E.fearsFire);
+      if (en.flee) {   // dawn: run from the players and fade away
+        en.ft += dt; const l = d || 1, sp = +(E.speed || 2.4) * EPACE * dt;
+        if (moveEnt(ev, -dx / l * sp, -dy / l * sp)) setAnim(ev, 'walk'); if (Math.abs(dx) > 0.05) ev.face = dx > 0 ? -1 : 1;
+        if (en.ft > 2) { en.gone = true; refresh(); }
+        continue;
+      }
+      if (fears) keepOut(ev);
       const sight = +(ev.def.sight != null ? ev.def.sight : E.sight != null ? E.sight : 6), reach = +(E.reach || 1.1), speed = +(ev.def.speed || E.speed || 2.4) * EPACE;
-      const playerOk = tg.ok;
+      const playerOk = tg.ok && !(fears && lightAt(tg.fx, tg.fy));   // someone by a fire is safe from things that fear it
       if (en.hurt > 0) { setAnim(ev, 'hurt'); continue; }
       if (en.state === 'windup') {
         en.t -= dt * EPACE; if (Math.abs(dx) > 0.05) ev.face = dx > 0 ? 1 : -1;
         ev.anim = { name: 'attack', t: 0 };
-        if (en.t <= 0) { en.state = 'strike'; en.t = 0; en.hit = false; setAnim(ev, 'attack', true); }
+        if (en.t <= 0) {
+          if (E.ai === 'charger') { const l = d || 1; en.state = 'dash'; en.t = +(E.dashTime || 0.4); en.dx = dx / l; en.dy = dy / l; en.hit = false; setAnim(ev, 'walk'); sfx('swing'); }
+          else { en.state = 'strike'; en.t = 0; en.hit = false; setAnim(ev, 'attack', true); }
+        }
+        continue;
+      }
+      if (en.state === 'dash') {   // a charger's lunge in a straight line: dodge sideways
+        en.t -= dt * EPACE; ev.anim.t += dt * 2;
+        const sp = speed * (+E.dashSpeed || 3.2) * dt, moved = moveEnt(ev, en.dx * sp, en.dy * sp);
+        if (!en.hit && d <= reach + 0.25 && playerOk) { en.hit = true; if (tg.remote) NET.send({ t: 'hurt', dmg: damageFn(en, { def: 1 }), x: ev.fx, y: ev.fy }, tg.remote); else hurtPlayer(damageFn(en, S.party[0] || { def: 0 }), ev.fx, ev.fy); }
+        if (en.t <= 0 || !moved) { en.state = 'idle'; en.cd = +(E.cooldown || 1.4) / EPACE; setAnim(ev, 'idle'); }
         continue;
       }
       if (en.state === 'strike') {
@@ -1487,13 +1512,13 @@ function start(canvas, project, opts = {}) {
       }
       if (playerOk && d < sight) {
         if (Math.abs(dx) > 0.05) ev.face = dx > 0 ? 1 : -1;
-        if (d > reach * 0.85) { const st = speed * dt; if (moveEnt(ev, dx / d * st, dy / d * st)) setAnim(ev, 'walk'); else setAnim(ev, 'idle'); }
+        if (d > (E.ai === 'charger' ? +E.charge || 4 : reach * 0.85)) { const st = speed * dt; if (moveEnt(ev, dx / d * st, dy / d * st)) setAnim(ev, 'walk'); else setAnim(ev, 'idle'); }
         else if (en.cd <= 0) { en.state = 'windup'; en.t = +(E.windup || 0.45); }
         else setAnim(ev, 'idle');
       } else wander(ev, dt, ev.def.wander != null ? ev.def.wander : 2, speed * 0.4);
     }
     spreadEnemies();
-    for (let i = S.events.length - 1; i >= 0; i--) { const e = S.events[i]; if (e.def.swarm && e.en && e.en.gone) S.events.splice(i, 1); }
+    for (let i = S.events.length - 1; i >= 0; i--) { const e = S.events[i]; if ((e.def.swarm || e.def.night) && e.en && e.en.gone) S.events.splice(i, 1); }
   }
   // a crowd closing in from every side spreads out instead of stacking into one figure
   function spreadEnemies() {
@@ -1504,6 +1529,87 @@ function start(canvas, project, opts = {}) {
       const p = (0.7 - d) * 0.25, ux = d > 1e-3 ? dx / d : Math.random() - 0.5, uy = d > 1e-3 ? dy / d : Math.random() - 0.5;
       moveEnt(a, -ux * p, -uy * p); moveEnt(b, ux * p, uy * p);
     }
+  }
+
+  /* ---------- day and night (docs/style-guide.md "Night") ----------
+     game.json "daynight": {"day": 480, "start": 0.3, "enemies": ["night_wolf"], "max": 6, "every": 5, "dark": 0.72}
+     S.clock runs 0 → 1 over `day` seconds (0 = midnight, 0.5 = noon); it's saved, and the host's clock wins in co-op.
+     A map shows it with "daynight": true (generated worlds do unless they say false); "daynight": "calm" is dark
+     but sends nothing. At night the page gets a grey-blue ink wash, lights (events or foundations with "light": a
+     radius in tiles) cut clear circles through it, and `enemies` creep in from the dark. Those won't step into
+     light, won't go for someone standing in it, and slink away at dawn. Without "daynight" in game.json: always day. */
+  const DN = G.daynight && typeof G.daynight === 'object' ? G.daynight : G.daynight === true ? {} : null;
+  let nightWas = null, nightNext = 3, nightN = 0, nightCv = null;
+  const dnOn = () => !!(DN && S && S.map && (S.map.daynight === true || S.map.daynight === 'calm' || (S.map.world && S.map.daynight !== false)));
+  const sunAt = t => Math.cos((t - 0.5) * Math.PI * 2);   // 1 at noon, -1 at midnight
+  const isNight = () => dnOn() && sunAt(S.clock) <= -0.3;
+  const darkness = () => dnOn() ? (DN.dark != null ? +DN.dark : 0.72) * clamp((0.05 - sunAt(S.clock)) / 0.4, 0, 1) : 0;
+  const dnPhase = () => { const s = sunAt(S.clock); return s > 0.05 ? 'Day' : s <= -0.3 ? 'Night' : S.clock < 0.5 ? 'Dawn' : 'Dusk'; };
+  const lightCentre = e => [e.fx + ((e.w || 1) - 1) / 2, e.fy + ((e.h || 1) - 1) / 2];
+  function lightAt(x, y) {
+    for (const e of S.events) { if (!(e.light > 0) || e.hidden) continue; const [lx, ly] = lightCentre(e); if (Math.hypot(x - lx, y - ly) < e.light) return e; }
+    return null;
+  }
+  function keepOut(ev) {   // pushed back to the edge of any light it wandered into
+    const l = lightAt(ev.fx, ev.fy); if (!l) return;
+    const [lx, ly] = lightCentre(l), dx = ev.fx - lx, dy = ev.fy - ly, d = Math.hypot(dx, dy) || 0.01, p = Math.min(0.3, l.light - d + 0.05);
+    moveEnt(ev, dx / d * p, dy / d * p);
+  }
+  function updateDayNight(dt) {
+    if (!DN || !S.map) return;
+    S.clock = (S.clock + dt / Math.max(10, +DN.day || 480)) % 1;
+    const night = isNight();
+    if (nightWas !== null && night !== nightWas && dnOn()) {
+      if (night) { flashMsg(DN.duskText || 'Night falls. Stay close to a fire.'); sfx('door'); }
+      else { flashMsg(DN.dawnText || 'Dawn. The night things slink away.'); for (const e of S.events) if (e.def.night && e.en && !e.en.dead) { e.en.flee = true; e.en.ft = 0; } }
+    }
+    nightWas = night;
+    if (!night || coopFollow() || S.map.daynight === 'calm' || !combatOn() || S.cb.dead || S.busy) return;
+    const list = [].concat(DN.enemies || []).filter(id => D.enemies[id]); if (!list.length) return;
+    if ((nightNext -= dt) > 0) return;
+    nightNext = +DN.every || 5;
+    let live = 0; for (const e of S.events) if (e.def.night && e.en && !e.en.dead && !e.en.flee) live++;
+    if (live < (DN.max != null ? +DN.max : 6)) spawnNight(list[(Math.random() * list.length) | 0]);
+  }
+  function spawnNight(id) {
+    const m = S.map;
+    for (let i = 0; i < 24; i++) {
+      const a = Math.random() * Math.PI * 2, r = 11 + Math.random() * 3;
+      const x = Math.round(S.fx + Math.cos(a) * r), y = Math.round(S.fy + Math.sin(a) * r);
+      if (x < 0 || y < 0 || x >= m.w || y >= m.h || solidAt(x, y) || lightAt(x, y)) continue;
+      const o = eventAt(x, y); if (o && o.solid) continue;
+      const ev = addSwarmEnemy('night' + (++nightN), id, x, y);
+      Object.assign(ev.def, { swarm: false, wild: true, night: true, sight: 14, wander: 3 });
+      return ev;
+    }
+    return null;
+  }
+  // the ink wash over the page, with clear circles cut by lights (and a little round each player)
+  function drawNight() {
+    const a = darkness(); if (a <= 0.01) return;
+    const W = canvas.width, H = canvas.height;
+    if (!nightCv) nightCv = document.createElement('canvas');
+    if (nightCv.width !== W || nightCv.height !== H) { nightCv.width = W; nightCv.height = H; }
+    const n = nightCv.getContext('2d'), glows = [];
+    n.setTransform(1, 0, 0, 1, 0, 0); n.globalCompositeOperation = 'source-over'; n.clearRect(0, 0, W, H);
+    n.fillStyle = 'rgba(30, 40, 72, ' + a.toFixed(3) + ')'; n.fillRect(0, 0, W, H);
+    n.setTransform(dpr, 0, 0, dpr, 0, 0); n.globalCompositeOperation = 'destination-out';
+    const cut = (x, y, r, k) => {
+      const c = proj(x + 0.5, y + 0.5); if (!c) return null;
+      const t = proj(x + 0.5, y + 0.5 - r), rx = r * c.s, ry = Math.max(4, t ? Math.abs(c.y - t.y) : rx * 0.5);
+      n.save(); n.translate(c.x, c.y); n.scale(1, ry / rx);
+      const g = n.createRadialGradient(0, 0, rx * 0.45, 0, 0, rx);
+      g.addColorStop(0, 'rgba(0,0,0,' + k + ')'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      n.fillStyle = g; n.beginPath(); n.arc(0, 0, rx, 0, Math.PI * 2); n.fill(); n.restore();
+      return { x: c.x, y: c.y, rx, ry };
+    };
+    for (const e of S.events) if (e.light > 0 && !e.hidden) { const [lx, ly] = lightCentre(e), g = cut(lx, ly, e.light, 1); if (g) glows.push(g); }
+    cut(S.fx, S.fy, 1.8, 0.5);
+    for (const id in R) { const r = R[id]; if (r.mapId === S.mapId && !r.dead) cut(r.x != null ? r.x : r.tx, r.y != null ? r.y : r.ty, 1.8, 0.5); }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(nightCv, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#e8742c'; ctx.globalAlpha = 0.18 * Math.min(1, a / 0.5);
+    for (const g of glows) { ctx.beginPath(); ctx.ellipse(g.x, g.y, g.rx * 0.5, g.ry * 0.5, 0, 0, Math.PI * 2); ctx.fill(); }   // firelight on the ground
+    ctx.restore();
   }
 
   /* ---------- swarms: enemies that keep coming from every side (Vampire Survivors style) ----------
@@ -1531,7 +1637,7 @@ function start(canvas, project, opts = {}) {
     return ev;
   }
   // dying enemies fade out; swarm enemies fade in over half a second instead of popping up
-  const enAlpha = ev => { const en = ev.en; if (en && en.dead) return clamp(1.6 - en.t, 0, 1); return ev.born ? clamp((performance.now() - ev.born) / 500, 0, 1) : 1; };
+  const enAlpha = ev => { const en = ev.en; if (en && en.flee) return clamp(1 - en.ft / 2, 0, 1); if (en && en.dead) return clamp(1.6 - en.t, 0, 1); return ev.born ? clamp((performance.now() - ev.born) / 500, 0, 1) : 1; };
   function spawnSwarm() {
     const m = S.map, R0 = +SW.cfg.distance || 9;
     for (let i = 0; i < 20; i++) {
@@ -2605,6 +2711,7 @@ function start(canvas, project, opts = {}) {
       const am = wi.ammo ? ` · ${S.inv[wi.ammo] || 0} ${itemName(wi.ammo, 2).toLowerCase()}` : '', more = ownedWeapons().length > 1 ? '  Q ⇄' : '';
       text(1, 1, ` ${wi.name || wi.id}${am}${more} `, wi.ammo && !(S.inv[wi.ammo] > 0) ? UI.bad : UI.dim, '#14161cdd');
     }
+    if (dnOn()) { const ph = ' ' + dnPhase() + ' '; text(VW - ph.length - 1, 1, ph, dnPhase() === 'Night' ? UI.gold : UI.dim, '#14161cdd'); }
     swarmHud();
   }
 
@@ -2836,6 +2943,7 @@ function start(canvas, project, opts = {}) {
         under = (sx, sy) => { const c = mbuf[(sy + Math.round(fy)) * MW + sx + Math.round(fx)]; return (c && c[2]) || G.bg || '#0b0c10'; };
         drawActors(dt);
       }
+      drawNight();
       drawSkillFx();
       emit('draw', scr);
       if (!top) hud();
@@ -2921,7 +3029,7 @@ function start(canvas, project, opts = {}) {
       flashMsg(`Joined ${m.host || 'the host'}'s game`);
       coopEmit();
     }
-    if (m.t === 'w') { hostWorld = { map: m.map, en: m.en, at: performance.now() }; return; }
+    if (m.t === 'w') { if (typeof m.clock === 'number') S.clock = m.clock; hostWorld = { map: m.map, en: m.en, at: performance.now() }; return; }
     if (m.t === 'hurt') { hurtPlayer(m.dmg, m.x, m.y); return; }
     if (m.t === 'reward') { if (m.gold) { S.gold += m.gold; popText(m.x, m.y - 0.7, `+${m.gold} G`, UI.gold); } if (m.exp) gainExp(m.exp); return; }
   }
@@ -3000,7 +3108,7 @@ function start(canvas, project, opts = {}) {
     if (coopT >= 1 / 15) {
       coopT = 0;
       NET.send(meMsg());
-      if (coopHosting()) NET.send({ t: 'w', map: S.mapId, en: S.events.filter(e => e.en && !(e.en.gone && !e.en.dead)).map(e => {
+      if (coopHosting()) NET.send({ t: 'w', map: S.mapId, clock: +S.clock.toFixed(4), en: S.events.filter(e => e.en && !(e.en.gone && !e.en.dead)).map(e => {
         const en = e.en; return [e.id, +e.fx.toFixed(3), +e.fy.toFixed(3), e.face, e.anim.name, 0, en.hp, en.mhp, en.state, !!en.dead, !!en.gone, e.def.swarm || e.def.wild ? e.def.enemy : 0]; }) });
     }
     if (coopG >= 0.25) {   // progress that changed here since last time
@@ -3090,6 +3198,7 @@ function start(canvas, project, opts = {}) {
     if (!top && S.map) updatePlayer(dt);
     if (S.map && (!top || coopLive())) updateEnemies(dt);   // with friends in the room the world doesn't pause for your menus
     if (S.map && !top && !coopFollow()) updateSwarm(dt);
+    if (S.map && (!top || coopLive())) updateDayNight(dt);
     if (S.map) { updateWorld(dt); updateChunks(); }
     if (S.map && !top) updateShots(dt);
     coopTick(dt); coopAt = performance.now();
