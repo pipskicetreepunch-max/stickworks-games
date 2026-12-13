@@ -295,39 +295,89 @@ function loadPeer() {
   });
 }
 
-/* ---------- WebRTC (PeerJS) ---------- */
+/* ---------- WebRTC (PeerJS) ----------
+   The broker only knows a room while the host is connected to it. So the host:
+   - reconnects by itself when that connection drops (Wi-Fi blip, sleep, broker restart), keeping its room id;
+   - opens the same room id again for 12 hours on this device (after a playtest reload or "Close the room"),
+     so a link already sent keeps working.
+   A guest whose room isn't there yet keeps trying for ~45 s (the host may be reloading or reconnecting).
+   o.onStatus(s) hears 'reconnecting' / 'ok' (host) and 'waiting' (guest). */
+const ROOM_KEY = 'stickworks:hostRoom';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const why = e => e.type === 'peer-unavailable' ? 'That room is closed (the host left or the link is old).'
+  : e.type === 'unavailable-id' ? 'That room name is in use.' : 'Co-op error: ' + (e.message || e.type);
+function savedRoom() { try { const r = JSON.parse(localStorage.getItem(ROOM_KEY) || 'null'); return r && Date.now() - r.t < 12 * 3600e3 ? r.id : null; } catch { return null; } }
+function keepRoom(id) { try { localStorage.setItem(ROOM_KEY, JSON.stringify({ id, t: Date.now() })); } catch {} }
 async function openPeer(o) {
   const Peer = await loadPeer();
   const conns = new Map();   // peer id -> DataConnection
+  let closed = false, status = 'ok', peer = null, retryT = 0;
+  const setStatus = s => { if (s !== status) { status = s; o.onStatus && o.onStatus(s); } };
   const wire = c => {
     c.on('open', () => { conns.set(c.peer, c); o.onPeer && o.onPeer(c.peer, true); });
     c.on('data', d => { try { o.onMsg(c.peer, typeof d === 'string' ? JSON.parse(d) : d); } catch (e) { console.error(e); } });
     const gone = () => { if (conns.delete(c.peer)) o.onPeer && o.onPeer(c.peer, false); };
     c.on('close', gone); c.on('error', gone);
   };
-  const want = o.host ? 'sw-' + rid(8) : undefined;
-  const peer = new Peer(want, { debug: 0 });
-  const me = await new Promise((res, rej) => {
-    const t = setTimeout(() => rej(new Error('The co-op service did not answer. Try again in a moment.')), 15000);
-    peer.on('open', id => { clearTimeout(t); res(id); });
-    peer.on('error', e => { clearTimeout(t); rej(new Error(e.type === 'peer-unavailable' ? 'That room is closed (the host left or the link is old).' : 'Co-op error: ' + (e.message || e.type))); });
+  // connect to the broker as `id` (undefined = any)
+  const register = id => new Promise((res, rej) => {
+    const p = new Peer(id, { debug: 0 });
+    let done = false;
+    const t = setTimeout(() => { if (done) return; done = true; try { p.destroy(); } catch {} rej(new Error('The co-op service did not answer. Try again in a moment.')); }, 15000);
+    p.on('open', () => { if (done) return; done = true; clearTimeout(t); res(p); });
+    p.on('error', e => { if (done) return; done = true; clearTimeout(t); try { p.destroy(); } catch {} rej(Object.assign(new Error(why(e)), { type: e.type })); });
   });
-  addEventListener('pagehide', () => { try { peer.destroy(); } catch {} });   // closing the tab says goodbye at once
-  if (o.host) peer.on('connection', wire);
-  else {
-    const c = peer.connect(o.join, { serialization: 'json', reliable: true });
-    wire(c);
-    await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('Could not reach the host. Check the link, and that the host still has the game open.')), 15000);
-      c.on('open', () => { clearTimeout(t); res(); });
-      peer.on('error', e => { clearTimeout(t); rej(new Error(e.type === 'peer-unavailable' ? 'That room is closed (the host left or the link is old).' : 'Co-op error: ' + (e.message || e.type))); });
-    });
+  // keep the host findable: reconnect when the broker connection drops, start again if the peer died
+  const keepAlive = p => {
+    p.on('disconnected', () => { if (!closed && p === peer) { setStatus('reconnecting'); retry(); } });
+    p.on('open', () => { if (p === peer) setStatus('ok'); });
+    p.on('error', e => { if (!closed && p === peer && /network|server-error|socket-error|socket-closed|disconnected/.test(e.type)) { setStatus('reconnecting'); retry(); } });
+  };
+  const retry = () => {
+    clearTimeout(retryT);
+    retryT = setTimeout(async () => {
+      if (closed || (!peer.disconnected && !peer.destroyed)) return;
+      if (!peer.destroyed) { try { peer.reconnect(); } catch {} return retry(); }
+      try { const id = peer.id; peer = await register(id); peer.on('connection', wire); keepAlive(peer); setStatus('ok'); } catch { retry(); }
+    }, 3000);
+  };
+  if (o.host) {
+    const old = savedRoom();
+    if (old) for (let i = 0; i < 4 && !peer; i++) {   // after a reload the broker may need a moment to let go of it
+      try { peer = await register(old); } catch (e) { if (e.type !== 'unavailable-id') break; await sleep(2500); }
+    }
+    if (!peer) peer = await register('sw-' + rid(8));
+    keepRoom(peer.id);
+    peer.on('connection', wire); keepAlive(peer);
+  } else {
+    peer = await register(undefined);
+    const until = Date.now() + 45000;
+    for (;;) {
+      const c = peer.connect(o.join, { serialization: 'json', reliable: true });
+      wire(c);
+      try {
+        await new Promise((res, rej) => {
+          const t = setTimeout(() => rej(new Error('Could not reach the host. Check the link, and that the host still has the game open.')), 15000);
+          const onErr = e => { clearTimeout(t); peer.off('error', onErr); rej(Object.assign(new Error(why(e)), { type: e.type })); };
+          c.on('open', () => { clearTimeout(t); peer.off('error', onErr); res(); });
+          peer.on('error', onErr);
+        });
+        break;
+      } catch (e) {
+        try { c.close(); } catch {}
+        if (e.type === 'peer-unavailable' && Date.now() < until) { o.onStatus && o.onStatus('waiting'); await sleep(3000); continue; }
+        try { peer.destroy(); } catch {}
+        throw e;
+      }
+    }
   }
+  addEventListener('pagehide', () => { try { peer.destroy(); } catch {} });   // closing the tab says goodbye at once
   return {
-    id: o.host ? me : o.join, me, role: o.host ? 'host' : 'guest',
+    id: o.host ? peer.id : o.join, me: peer.id, role: o.host ? 'host' : 'guest',
     send(msg, to) { for (const [id, c] of conns) if ((!to || to === id) && c.open) c.send(msg); },
     peers: () => [...conns.keys()],
-    close() { try { peer.destroy(); } catch {} conns.clear(); }
+    status: () => status,
+    close() { closed = true; clearTimeout(retryT); try { peer.destroy(); } catch {} conns.clear(); }
   };
 }
 
@@ -2219,7 +2269,8 @@ function start(canvas, project, opts = {}) {
   }
   // messages can arrive while the connection is still being set up: hold them until NET is ready
   let early = [];
-  const hand = { onMsg: (f, m) => (NET ? onNet(f, m) : early.push(() => onNet(f, m))), onPeer: (id, j) => (NET ? onPeer(id, j) : early.push(() => onPeer(id, j))) };
+  const hand = { onMsg: (f, m) => (NET ? onNet(f, m) : early.push(() => onNet(f, m))), onPeer: (id, j) => (NET ? onPeer(id, j) : early.push(() => onPeer(id, j))),
+    onStatus: s => { if (coopApi.onStatus) coopApi.onStatus(s); if (NET) coopEmit(); } };
   async function connect(o) {
     early = [];
     NET = await StickNet.open(Object.assign(o, hand));
@@ -2252,7 +2303,8 @@ function start(canvas, project, opts = {}) {
       return NET.id;
     },
     leave() { if (!NET) return; NET.close(); NET = null; for (const k in R) delete R[k]; hostWorld = null; welcomed.clear(); coopEmit(); },
-    info: () => ({ role: NET ? NET.role : null, room: NET ? NET.id : null, me: coopApi.name, players: Object.values(R).map(r => ({ name: r.name, map: r.mapId, color: r.color, here: r.mapId === S.mapId, quiet: Math.round((performance.now() - (r.seen || 0)) / 1000) })), myMap: S.mapId, peers: NET ? NET.peers().length : 0 }),
+    onStatus: null,
+    info: () => ({ role: NET ? NET.role : null, room: NET ? NET.id : null, status: NET && NET.status ? NET.status() : 'ok', me: coopApi.name, players: Object.values(R).map(r => ({ name: r.name, map: r.mapId, color: r.color, here: r.mapId === S.mapId, quiet: Math.round((performance.now() - (r.seen || 0)) / 1000) })), myMap: S.mapId, peers: NET ? NET.peers().length : 0 }),
     get players() { return R; }
   };
 
@@ -2360,7 +2412,7 @@ function coopUi(rt, project) {
     const mapName = id => { const m = project.maps && project.maps[id]; return (m && m.name) || id || '?'; };
     const who = i.players.length ? '<ul>' + i.players.map(p => `<li style="color:${esc(p.color || '#ece9e2')}">${esc(p.name)} <span style="color:#9095a3">· ${p.here ? 'here with you' : 'on ' + esc(mapName(p.map))}${p.quiet > 4 ? ` · not heard from for ${p.quiet}s` : ''}</span></li>`).join('') + '</ul>' : (i.peers ? '<p style="color:#9095a3">Connected, waiting for their game to say where they are…</p>' : '');
     if (!i.role) pan.innerHTML = `<h3>Play together</h3><p>Host a room and send the link to friends. They open it in their browser and appear in your world. Your game runs the world, so keep it open.</p>${base ? '' : `<p>Friends join through your game's web link, and it isn't published yet.${window.gwPlay && window.gwPlay.publish ? '' : ' Publish it with 🔗 Share in the editor.'}</p>`}<button id="co-host">Host a room</button><button class="sec" id="co-x">Close</button><p id="co-err">${esc(err)}</p>`;
-    else if (i.role === 'host') pan.innerHTML = `<h3>You're hosting (${esc(i.me)})</h3>${link() ? `<p>Send this link. Anyone who opens it joins you:</p><input id="co-l" readonly value="${esc(link())}"><button id="co-c">Copy link</button>` : `<p>Your room is open. Friends need your game's web link to join, and it isn't published yet.</p>${window.gwPlay && window.gwPlay.publish ? `<button id="co-pub"${busy ? ' disabled' : ''}>${busy ? 'Publishing… (about a minute)' : '🔗 Publish now and get the link'}</button>` : '<p>Publish it with 🔗 Share in the editor, then open the co-op panel again.</p>'}`}<button class="sec" id="co-leave">Close the room</button><p>${i.peers ? 'Playing with:' : 'Nobody has joined yet.'}</p>${who}<p>Progress (switches, quests, kills) is shared. Gold, items and saves are each player's own.</p>${link() && !web && window.gwPlay && window.gwPlay.publish ? `<p class="hint">Friends play the version you last published. Changed maps since then? <button class="sec" id="co-pub"${busy ? ' disabled' : ''}>${busy ? 'Publishing…' : 'Publish my changes'}</button></p>` : ''}<p id="co-err">${esc(err)}</p>`;
+    else if (i.role === 'host') pan.innerHTML = `<h3>You're hosting (${esc(i.me)})</h3>${link() ? `<p>Send this link. Anyone who opens it joins you:</p><input id="co-l" readonly value="${esc(link())}"><button id="co-c">Copy link</button>` : `<p>Your room is open. Friends need your game's web link to join, and it isn't published yet.</p>${window.gwPlay && window.gwPlay.publish ? `<button id="co-pub"${busy ? ' disabled' : ''}>${busy ? 'Publishing… (about a minute)' : '🔗 Publish now and get the link'}</button>` : '<p>Publish it with 🔗 Share in the editor, then open the co-op panel again.</p>'}`}<button class="sec" id="co-leave">Close the room</button>${i.status === 'reconnecting' ? '<p style="color:#ffb13d">Lost touch with the co-op service. Reconnecting… Friends can\'t join until it\'s back (friends already here stay).</p>' : ''}<p>${i.peers ? 'Playing with:' : 'Nobody has joined yet.'}</p>${who}<p>Progress (switches, quests, kills) is shared. Gold, items and saves are each player's own.</p>${link() && !web && window.gwPlay && window.gwPlay.publish ? `<p class="hint">Friends play the version you last published. Changed maps since then? <button class="sec" id="co-pub"${busy ? ' disabled' : ''}>${busy ? 'Publishing…' : 'Publish my changes'}</button></p>` : ''}<p id="co-err">${esc(err)}</p>`;
     else pan.innerHTML = `<h3>Playing in a friend's world (as ${esc(i.me)})</h3>${who}<button class="sec" id="co-leave">Leave and play alone</button>`;
     const on = (id, f) => { const e = $('#' + id); if (e) e.onclick = f; };
     on('co-pub', async () => { busy = true; draw(); let u = null; try { u = await window.gwPlay.publish(); } catch {} busy = false; if (u) { share = u; base = u; } else err = 'Publishing didn\'t finish. Check the editor for the reason.'; draw(); });
@@ -2372,12 +2424,13 @@ function coopUi(rt, project) {
   btn.onclick = async () => { pan.hidden = !pan.hidden; if (!pan.hidden) await refresh(); draw(); if (pan.hidden) $('#c').focus(); };
   co.onChange = draw;
   let lastKey = '';   // redraw only when the player list really changes (keeps the Copy button clickable)
-  setInterval(() => { const i = co.info(); const k = JSON.stringify([i.role, i.peers, i.players.map(p => [p.name, p.map, p.here, p.quiet > 4])]); if (k !== lastKey) { lastKey = k; if (!pan.hidden && !busy) draw(); } }, 1000);
+  setInterval(() => { const i = co.info(); const k = JSON.stringify([i.role, i.status, i.peers, i.players.map(p => [p.name, p.map, p.here, p.quiet > 4])]); if (k !== lastKey) { lastKey = k; if (!pan.hidden && !busy) draw(); } }, 1000);
   const room = q.get('join');
   if (room) {
     pan.hidden = false; pan.innerHTML = '<p>Joining your friend\'s game… If it takes a while, your friend may still be on the title screen.</p>';
-    co.join(room).then(() => { pan.hidden = true; draw(); $('#c').focus(); })
-      .catch(e => { err = (e.message || String(e)) + ' You can still play on your own.'; co.leave(); draw(); pan.querySelector('h3').textContent = "Couldn't join"; });
+    co.onStatus = s => { if (s === 'waiting') pan.innerHTML = '<p>Waiting for your friend\'s room to open… They need the game open with <b>👥 Co-op → Host a room</b> pressed. This keeps trying for about 45 seconds.</p>'; };
+    co.join(room).then(() => { co.onStatus = null; pan.hidden = true; draw(); $('#c').focus(); })
+      .catch(e => { co.onStatus = null; err = (e.message || String(e)) + ' You can still play on your own. Ask your friend to send the link again from their 👥 Co-op panel, with the game still open.'; co.leave(); draw(); pan.querySelector('h3').textContent = "Couldn't join"; });
   }
   draw();
 }
