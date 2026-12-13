@@ -2887,12 +2887,14 @@ function start(canvas, project, opts = {}) {
     } else if (u.type === 'ending') {
       u.t += 1 / 60;
       clear(G.bgImage ? null : (G.bg || '#0b0c10'));
+      const UI = PAGE_UI;
       const all = [u.title, '─'.repeat(Math.min(VW - 4, Math.max(8, u.title.length))), '', ...u.lines, ...(u.credits.length ? ['', ''] : []), ...u.credits];
       let y = Math.max(1, Math.floor((VH - all.length) / 2) - 1);
       all.forEach((l, i) => { text(Math.floor((VW - l.length) / 2), y + i, l, i === 0 ? UI.acc : i === 1 ? UI.edge : i > 2 + u.lines.length ? UI.dim : UI.ink); });
       if (u.t > 1.2) text(Math.floor((VW - 26) / 2), VH - 2, 'Press Z for the title screen', UI.dim);
     } else if (u.type === 'title' || u.type === 'gameover') {
       clear(G.bgImage ? null : (G.bg || '#0b0c10'));
+      const UI = PAGE_UI;
       const t = u.type === 'title' ? (G.title || 'Untitled') : 'GAME OVER';
       const y = Math.floor(VH / 2) - 3;
       text(Math.floor((VW - t.length) / 2), y, t, u.type === 'title' ? UI.acc : UI.bad);
@@ -2904,6 +2906,8 @@ function start(canvas, project, opts = {}) {
       text(Math.floor((VW - help.length) / 2), VH - 2, help, UI.dim);
     }
   }
+  // Text drawn straight on the backdrop (title, game over, ending): ink on a light page (style-guide.md), else the UI colours
+  const PAGE_UI = (() => { const m = /^#?([0-9a-f]{6})$/i.exec(String(G.bg || '')); if (!m) return UI; const n = parseInt(m[1], 16), l = (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255; return l > 0.6 ? Object.assign({}, UI, { ink: '#1f1f1f', dim: '#5c5a52', edge: '#8a867a', acc: '#c8312b', bad: '#c8312b' }) : UI; })();
   /* The backdrop behind the world: a colour (map "bg", else game "bg") and optionally a picture (map
      "bgImage", else game "bgImage") that covers the screen ("bgMode": "cover", the default, "tile" to
      repeat it, or "stretch"). The ground is drawn over it; cells and areas with no ground show it. */
