@@ -504,7 +504,8 @@ canvas{display:block;outline:none}
 
    Room ids starting with "local-" use a BroadcastChannel (same browser, for tests and two tabs).
    Anything else goes over WebRTC with PeerJS and its free public broker (0.peerjs.com), which only
-   introduces the players to each other; the game data then flows directly between them. */
+   introduces the players to each other; the game data then flows directly between them. When two networks won't
+   link directly, it goes through a public relay instead (see "the relay" below). */
 (function (root) {
 'use strict';
 const PEERJS = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
@@ -536,18 +537,25 @@ function keepRoom(id) { try { localStorage.setItem(ROOM_KEY, JSON.stringify({ id
 async function openPeer(o) {
   const Peer = await loadPeer();
   const conns = new Map();   // peer id -> DataConnection
-  let closed = false, status = 'ok', peer = null, retryT = 0;
+  let closed = false, status = 'ok', peer = null, retryT = 0, relayed = null;
   const setStatus = s => { if (s !== status) { status = s; o.onStatus && o.onStatus(s); } };
   const wire = c => {
-    c.on('open', () => { conns.set(c.peer, c); o.onPeer && o.onPeer(c.peer, true); });
-    c.on('data', d => { try { o.onMsg(c.peer, typeof d === 'string' ? JSON.parse(d) : d); } catch (e) { console.error(e); } });
+    const up = () => { conns.set(c.peer, c); o.onPeer && o.onPeer(c.peer, true); };
+    const onData = d => { try { o.onMsg(c.peer, typeof d === 'string' ? JSON.parse(d) : d); } catch (e) { console.error(e); } };
+    if (c._qf) c.off('data', c._qf);
+    c.on('data', onData);
+    if (c.open) up(); else c.on('open', up);
+    for (const d of (c._q || []).splice(0)) onData(d);
     const gone = () => { if (conns.delete(c.peer)) o.onPeer && o.onPeer(c.peer, false); };
     c.on('close', gone); c.on('error', gone);
   };
   // a join page asking for the game (metadata want: game) gets it in pieces; everyone else is a player
   const accept = c => {
     if (!(c.metadata && c.metadata.want === 'game')) return wire(c);
-    c.on('open', () => sendGame(o, m => { if (m && c.open) c.send(m); return c.dataChannel ? c.dataChannel.bufferedAmount : 0; }));
+    const size = c.relay ? RELAY_CHUNK : CHUNK, send = m => { if (m && c.open) c.send(m); return c.dataChannel ? c.dataChannel.bufferedAmount : 0; };
+    let text = null;
+    c.on('open', async () => { text = await sendGame(o, send, size, c.relay ? 60 : 0); });
+    c.on('data', d => { if (d && d.t === 'gm' && text) for (const i of [].concat(d.miss || []).slice(0, 60)) if (i >= 0 && i * size < text.length) send({ t: 'gc', i, d: text.slice(i * size, (i + 1) * size) }); });
   };
   // connect to the broker as `id` (undefined = any)
   const register = id => new Promise((res, rej) => {
@@ -579,26 +587,29 @@ async function openPeer(o) {
     if (!peer) peer = await register('sw-' + rid(6));
     keepRoom(peer.id);
     peer.on('connection', accept); keepAlive(peer);
+    relayed = relayHost(peer.id, accept);   // friends whose networks won't link directly come in through the relay
   } else {
     peer = await register(undefined);
     const until = Date.now() + 45000;
     for (;;) {
-      const c = peer.connect(o.join, { serialization: 'json', reliable: true });
-      wire(c);
+      let c;
       try {
-        await new Promise((res, rej) => {
-          const t = setTimeout(() => rej(new Error('Could not reach the host. Check the link, and that the host still has the game open.')), 15000);
-          const onErr = e => { clearTimeout(t); peer.off('error', onErr); rej(Object.assign(new Error(why(e)), { type: e.type })); };
-          c.on('open', () => { clearTimeout(t); peer.off('error', onErr); res(); });
-          peer.on('error', onErr);
-        });
-        break;
+        c = await directOrRelay(() => {
+          const c = peer.connect(o.join, { serialization: 'json', reliable: true });
+          c._q = []; c._qf = d => c._q.push(d); c.on('data', c._qf);   // keep anything that arrives before it's wired up
+          return { conn: c, wait: new Promise((res, rej) => {
+            const t = setTimeout(() => rej(new Error('Could not reach the host, directly or through the relay. Check the link, and that the host still has the game open.')), 15000);
+            const onErr = e => { clearTimeout(t); peer.off('error', onErr); rej(Object.assign(new Error(why(e)), { type: e.type })); };
+            c.on('open', () => { clearTimeout(t); peer.off('error', onErr); res(); });
+            peer.on('error', onErr);
+          }) };
+        }, o.join, null, () => o.onStatus && o.onStatus('relay'));
       } catch (e) {
-        try { c.close(); } catch {}
         if (e.type === 'peer-unavailable' && Date.now() < until) { o.onStatus && o.onStatus('waiting'); await sleep(3000); continue; }
         try { peer.destroy(); } catch {}
         throw e;
       }
+      wire(c); break;
     }
   }
   addEventListener('pagehide', () => { try { peer.destroy(); } catch {} });   // closing the tab says goodbye at once
@@ -607,7 +618,7 @@ async function openPeer(o) {
     send(msg, to) { for (const [id, c] of conns) if ((!to || to === id) && c.open) c.send(msg); },
     peers: () => [...conns.keys()],
     status: () => status,
-    close() { closed = true; clearTimeout(retryT); try { peer.destroy(); } catch {} conns.clear(); }
+    close() { closed = true; clearTimeout(retryT); if (relayed) relayed.close(); for (const c of conns.values()) if (c.relay) { try { c.close(); } catch {} } try { peer.destroy(); } catch {} conns.clear(); }
   };
 }
 
@@ -643,29 +654,160 @@ async function openLocal(o) {
   };
 }
 
+/* ---------- the relay (when two networks won't connect directly) ----------
+   Some home networks block the direct WebRTC link between players ("Found the room, but could not connect").
+   Then messages go through a free public MQTT message server instead (HiveMQ's public broker, over a secure
+   WebSocket): slower (~0.4 s) and public (anyone who knew the room code could read the game's messages:
+   positions and hits, nothing personal), but it works anywhere that can open a web page. Ned chose this on
+   15 Dec 2026. The host always listens on the relay as well as on PeerJS; a guest or join page tries the
+   direct link first and starts the relay if that hasn't opened after RELAY_AFTER ms (whichever opens first wins).
+   A tiny MQTT 3.1.1 client (QoS 0 only), so no library is needed.
+   Topics: stickworks/v1/<room>/h (to the host), stickworks/v1/<room>/g/<id> (to one guest).
+   Messages: {f: from, k: 'hello' | 'open' | 'd' | 'bye', m: payload, meta}. */
+const RELAY_URL = 'wss://broker.hivemq.com:8884/mqtt', RELAY_AFTER = 6000, RELAY_TOPIC = 'stickworks/v1/';
+try { if (!root.__SW_RELAY) root.__SW_RELAY = new URLSearchParams(location.search).get('relay'); } catch {}   // ?relay=force: skip the direct link (tests, and trying the relay)
+let relayHub = null;
+function relay() {
+  if (relayHub) return relayHub;
+  const subs = new Map(), te = new TextEncoder(), td = new TextDecoder();
+  let ws = null, ready = null, pingT = 0, pid = 1, buf = new Uint8Array(0);
+  const len = n => { const b = []; do { let d = n % 128; n = Math.floor(n / 128); if (n > 0) d |= 128; b.push(d); } while (n > 0); return b; };
+  const str = s => { const b = te.encode(s); return [b.length >> 8, b.length & 255, ...b]; };
+  const pkt = (h, body) => new Uint8Array([h, ...len(body.length), ...body]);
+  const sendRaw = p => { if (ws && ws.readyState === 1) ws.send(p); };
+  const subscribe = t => sendRaw(pkt(0x82, [pid >> 8 & 255, pid++ & 255, ...str(t), 0]));
+  const onBytes = data => {
+    const a = new Uint8Array(data), all = new Uint8Array(buf.length + a.length); all.set(buf); all.set(a, buf.length); buf = all;
+    for (;;) {
+      if (buf.length < 2) return;
+      let i = 1, n = 0, mul = 1, d;
+      do { if (i >= buf.length) return; d = buf[i++]; n += (d & 127) * mul; mul *= 128; } while (d & 128);
+      if (buf.length < i + n) return;
+      const type = buf[0] >> 4, body = buf.subarray(i, i + n); buf = buf.slice(i + n);
+      if (type === 3) {   // PUBLISH (QoS 0: no packet id)
+        const tl = (body[0] << 8) | body[1], topic = td.decode(body.subarray(2, 2 + tl));
+        const fn = subs.get(topic); if (!fn) continue;
+        try { fn(JSON.parse(td.decode(body.subarray(2 + tl)))); } catch (e) { console.error(e); }
+      }
+    }
+  };
+  const connect = () => ready = new Promise((res, rej) => {
+    ws = new WebSocket(RELAY_URL, 'mqtt'); ws.binaryType = 'arraybuffer';
+    const t = setTimeout(() => rej(new Error('The relay did not answer.')), 12000);
+    ws.onopen = () => sendRaw(pkt(0x10, [...str('MQTT'), 4, 2, 0, 30, ...str('sw' + rid(12))]));
+    ws.onmessage = e => {
+      const a = new Uint8Array(e.data);
+      if (a[0] >> 4 === 2) { clearTimeout(t); for (const k of subs.keys()) subscribe(k); res(); clearInterval(pingT); pingT = setInterval(() => sendRaw(new Uint8Array([0xc0, 0])), 20000); return; }
+      onBytes(e.data);
+    };
+    ws.onclose = () => { clearInterval(pingT); ws = null; if (subs.size) setTimeout(() => { if (subs.size && !ws) connect().catch(() => {}); }, 2000); };
+    ws.onerror = () => { clearTimeout(t); rej(new Error('Could not reach the relay.')); };
+  });
+  relayHub = {
+    async sub(topic, fn) { subs.set(topic, fn); if (!ready) connect(); await ready; subscribe(topic); },
+    unsub(topic) { subs.delete(topic); },
+    pub(topic, obj) { sendRaw(pkt(0x30, [...str(topic), ...te.encode(JSON.stringify(obj))])); },
+    get ready() { return ready || connect(); }
+  };
+  return relayHub;
+}
+// a connection over the relay that looks enough like a PeerJS DataConnection for the code above
+function relayConn(peerId, meta, pub) {
+  const ev = {}, c = { peer: peerId, metadata: meta, open: false, relay: true, dataChannel: null, last: Date.now(),
+    on(k, f) { (ev[k] = ev[k] || []).push(f); return c; }, off(k, f) { ev[k] = (ev[k] || []).filter(x => x !== f); return c; },
+    emit(k, v) { if (k === 'data' && !(ev.data || []).length) { c._q.push(v); return; } for (const f of (ev[k] || []).slice()) f(v); }, _q: [],
+    send(m) { if (c.open) pub({ k: 'd', m }); },
+    close() { if (!c.open && c.closed) return; c.open = false; c.closed = true; pub({ k: 'bye' }); c.emit('close'); } };
+  return c;
+}
+// host: answer hellos on the relay as new connections (accept is the same function PeerJS connections go to)
+function relayHost(room, accept) {
+  const R = relay(), base = RELAY_TOPIC + room + '/', guests = new Map();
+  const gone = id => { const c = guests.get(id); if (c) { guests.delete(id); c.open = false; c.emit('close'); } };
+  R.sub(base + 'h', msg => {
+    if (!msg || !msg.f) return;
+    let c = guests.get(msg.f);
+    if (msg.k === 'hello') {
+      if (c) { R.pub(base + 'g/' + msg.f, { f: room, k: 'open' }); return; }
+      c = relayConn(msg.f, msg.meta || null, o => R.pub(base + 'g/' + msg.f, Object.assign({ f: room }, o)));
+      guests.set(msg.f, c); accept(c); c.open = true; c.emit('open');
+      R.pub(base + 'g/' + msg.f, { f: room, k: 'open' });
+      return;
+    }
+    if (!c) return;
+    c.last = Date.now();
+    if (msg.k === 'd') c.emit('data', msg.m); else if (msg.k === 'bye') gone(msg.f);
+  }).catch(e => console.warn('relay:', e.message));
+  const iv = setInterval(() => { for (const [id, c] of guests) if (!c.metadata && Date.now() - c.last > 30000) gone(id); }, 5000);   // a player gone quiet for 30 s has left
+  return { close() { clearInterval(iv); for (const id of [...guests.keys()]) { R.pub(base + 'g/' + id, { f: room, k: 'bye' }); gone(id); } R.unsub(base + 'h'); } };
+}
+// guest or join page: reach the host over the relay. Resolves with an open connection, or rejects after `ms`.
+function relayJoin(room, meta, ms = 15000) {
+  const R = relay(), me = 'r-' + rid(10), base = RELAY_TOPIC + room + '/';
+  const c = relayConn(room, meta, o => R.pub(base + 'h', Object.assign({ f: me }, o)));
+  return new Promise((res, rej) => {
+    let iv = 0;
+    const t = setTimeout(() => { clearInterval(iv); R.unsub(base + 'g/' + me); rej(new Error('The relay could not reach the host.')); }, ms);
+    R.sub(base + 'g/' + me, msg => {
+      if (!msg) return;
+      c.last = Date.now();
+      if (msg.k === 'open' && !c.open) { clearTimeout(t); clearInterval(iv); c.open = true; c.emit('open'); res(c);
+        const q = setInterval(() => { if (!c.open) return clearInterval(q); if (!meta && Date.now() - c.last > 30000) { clearInterval(q); c.open = false; c.emit('close'); R.unsub(base + 'g/' + me); } }, 5000); }   // the host went quiet: it has gone
+      else if (msg.k === 'd') c.emit('data', msg.m);
+      else if (msg.k === 'bye' && c.open) { c.open = false; c.emit('close'); R.unsub(base + 'g/' + me); }
+    }).then(() => { const hi = () => R.pub(base + 'h', { f: me, k: 'hello', meta }); hi(); iv = setInterval(hi, 1000); }, e => { clearTimeout(t); rej(e); });
+    addEventListener('pagehide', () => { if (c.open) R.pub(base + 'h', { f: me, k: 'bye' }); });
+  });
+}
+// try the direct link; if it hasn't opened after RELAY_AFTER ms, try the relay too. The first to open wins.
+// direct() returns {conn, wait}: wait resolves when the direct link opens, or rejects with its error. A room the broker
+// doesn't know (peer-unavailable) rejects at once: the host isn't there, so the caller can wait and try again.
+function directOrRelay(direct, room, meta, onRelay) {
+  return new Promise((res, rej) => {
+    const force = root.__SW_RELAY === 'force';
+    let done = false, live = 0, relayTried = false, err = null, d = null, t = 0;
+    const win = (c, other) => { if (done) { try { c.close(); } catch {} return; } done = true; clearTimeout(t); res(c); if (other) { try { other.close(); } catch {} } };
+    const lose = e => {
+      if (done) return; live--;
+      if (e && e.type === 'peer-unavailable') { done = true; clearTimeout(t); return rej(e); }
+      if (!err || (err.type === 'relay' && !(e && e.type === 'relay'))) err = e;
+      if (!relayTried) return startRelay();
+      if (live <= 0) { done = true; rej(err); }
+    };
+    const startRelay = () => { if (relayTried || done) return; relayTried = true; live++; onRelay && onRelay();
+      relayJoin(room, meta).then(c => win(c, d && d.conn), e => lose(Object.assign(e, { type: 'relay' }))); };
+    if (!force) { d = direct(); live++; d.wait.then(() => win(d.conn), lose); }
+    t = setTimeout(startRelay, force ? 0 : RELAY_AFTER);
+  });
+}
 /* ---------- handing the game to a join page ---------- */
-const CHUNK = 6000;   // PeerJS refuses JSON messages over ~16 KB (quotes in the game text get escaped, so stay well under)
-async function sendGame(o, send) {
+const CHUNK = 6000, RELAY_CHUNK = 30000;   // PeerJS refuses JSON messages over ~16 KB (quotes in the game text get escaped, so stay well under)
+async function sendGame(o, send, size = CHUNK, pace = 0) {
   let text = '';
   try { text = o.gameData ? o.gameData() : ''; } catch (e) { console.error(e); }
   if (!text) { send({ t: 'gx', why: 'This game can\'t be sent to the join page.' }); return; }
-  const n = Math.ceil(text.length / CHUNK);
+  const n = Math.ceil(text.length / size);
   send({ t: 'gs', n, size: text.length });
   for (let i = 0; i < n; i++) {
-    let buffered = send({ t: 'gc', i, d: text.slice(i * CHUNK, (i + 1) * CHUNK) });
+    let buffered = send({ t: 'gc', i, d: text.slice(i * size, (i + 1) * size) });
     while (buffered > 2e6) { await sleep(40); buffered = send(null) || 0; }
+    if (pace) await sleep(pace);
   }
+  return text;
 }
 // get the host's game (a JSON string). onStatus(step, detail): 'service', 'looking', 'waiting', 'loading' (0..1)
 async function fetchGame(room, onStatus = () => {}) {
-  const collect = (resolve, reject) => {
+  const collect = (resolve, reject, progress = () => {}) => {
     let parts = null, got = 0, n = 0;
-    return m => {
+    const f = m => {
       if (!m || typeof m !== 'object') return;
       if (m.t === 'gx') reject(new Error(m.why));
       if (m.t === 'gs') { n = m.n; parts = new Array(n); onStatus('loading', 0); }
-      if (m.t === 'gc' && parts && parts[m.i] == null) { parts[m.i] = m.d; got++; onStatus('loading', got / n); if (got === n) resolve(parts.join('')); }
+      if (m.t === 'gc' && parts && parts[m.i] == null) { parts[m.i] = m.d; got++; progress(); onStatus('loading', got / n); if (got === n) resolve(parts.join('')); }
+      if (m.t === 'gs') progress();
     };
+    f.missing = () => parts ? [...parts.keys()].filter(i => parts[i] == null) : null;
+    return f;
   };
   if (room.startsWith('local-')) {
     const me = 'j-' + rid(6), bc = new BroadcastChannel('stickworks:' + room);
@@ -694,23 +836,38 @@ async function fetchGame(room, onStatus = () => {}) {
   try {
     for (let first = true; ; first = false) {
       onStatus(first ? 'looking' : 'waiting');
-      const c = peer.connect(room, { serialization: 'json', reliable: true, metadata: { want: 'game' } });
+      let c;
       try {
-        return await new Promise((res, rej) => {
-          let opened = false;
-          const t = setTimeout(() => rej(new Error(opened ? 'The game stopped arriving. Try again.' : 'Found the room, but could not connect to your friend\'s computer. Your two networks may block direct connections (try both on the same Wi-Fi).')), 30000);
-          const onErr = e => { clearTimeout(t); peer.off('error', onErr); rej(Object.assign(new Error(why(e)), { type: e.type })); };
-          peer.on('error', onErr);
-          const take = collect(v => { clearTimeout(t); peer.off('error', onErr); res(v); }, e => { clearTimeout(t); rej(e); });
-          c.on('open', () => { opened = true; onStatus('connected'); });
-          c.on('data', d => take(typeof d === 'string' ? JSON.parse(d) : d));
-        });
+        c = await directOrRelay(() => {
+          const c = peer.connect(room, { serialization: 'json', reliable: true, metadata: { want: 'game' } });
+          c._q = []; c._qf = d => c._q.push(d); c.on('data', c._qf);   // keep anything that arrives before it's wired up
+          return { conn: c, wait: new Promise((res, rej) => {
+            const t = setTimeout(() => rej(new Error('Found the room, but could not connect to your friend\'s computer, not even through the relay. Check both devices are online and try again.')), 15000);
+            const onErr = e => { clearTimeout(t); peer.off('error', onErr); rej(Object.assign(new Error(why(e)), { type: e.type })); };
+            c.on('open', () => { clearTimeout(t); peer.off('error', onErr); res(); });
+            peer.on('error', onErr);
+          }) };
+        }, room, { want: 'game' }, () => onStatus('relay'));
       } catch (e) {
-        try { c.close(); } catch {}
         if (e.type === 'peer-unavailable' && Date.now() < until) { await sleep(3000); continue; }
         if (e.type === 'peer-unavailable') throw new Error('No game with that code is open right now. Check the code, and that your friend has the game open with Host pressed.');
         throw e;
       }
+      onStatus(c.relay ? 'connected-relay' : 'connected');
+      try {
+        return await new Promise((res, rej) => {
+          let last = Date.now(), asked = 0;
+          const take = collect(v => { clearInterval(iv); res(v); }, e => { clearInterval(iv); rej(e); }, () => { last = Date.now(); });
+          const iv = setInterval(() => {   // pieces that went missing (the relay can drop one): ask again; give up after 25 quiet seconds
+            const q = Date.now() - last;
+            if (q > 25000) { clearInterval(iv); return rej(new Error('The game stopped arriving. Try again.')); }
+            const miss = take.missing(); if (miss && miss.length && q > 3000 && Date.now() - asked > 3000) { asked = Date.now(); c.send({ t: 'gm', miss: miss.slice(0, 60) }); }
+          }, 1000);
+          const onData = d => take(typeof d === 'string' ? JSON.parse(d) : d);
+          if (c._qf) c.off('data', c._qf);
+          c.on('data', onData); for (const d of (c._q || []).splice(0)) onData(d);
+        });
+      } finally { try { c.close(); } catch {} }
     }
   } finally { try { peer.destroy(); } catch {} }
 }
@@ -4912,7 +5069,7 @@ function start(canvas, project, opts = {}) {
     },
     leave() { if (!NET) return; NET.close(); NET = null; for (const k in R) delete R[k]; hostWorld = null; welcomed.clear(); coopEmit(); },
     onStatus: null,
-    info: () => ({ role: NET ? NET.role : null, room: NET ? NET.id : null, status: NET && NET.status ? NET.status() : 'ok', me: coopApi.name, players: Object.values(R).map(r => ({ name: r.name, map: r.mapId, color: r.color, here: r.mapId === S.mapId, quiet: Math.round((performance.now() - (r.seen || 0)) / 1000) })), myMap: S.mapId, peers: NET ? NET.peers().length : 0 }),
+    info: () => ({ role: NET ? NET.role : null, room: NET ? NET.id : null, status: NET && NET.status ? NET.status() : 'ok', me: coopApi.name, players: Object.values(R).map(r => ({ name: r.name, map: r.mapId, x: Math.round(r.tx), y: Math.round(r.ty), color: r.color, here: r.mapId === S.mapId, quiet: Math.round((performance.now() - (r.seen || 0)) / 1000) })), myMap: S.mapId, peers: NET ? NET.peers().length : 0 }),
     get players() { return R; }
   };
 
@@ -5826,7 +5983,7 @@ function joinScreen() {
   const $ = s => document.querySelector(s), box = $('#join'), form = $('#j-form'), inp = $('#j-code'), go = $('#j-go'), steps = $('#j-steps');
   box.hidden = false; document.getElementById('co').hidden = true;
   const q = new URLSearchParams(location.search); inp.value = (q.get('code') || '').toUpperCase(); inp.focus();
-  const NAMES = { 'looking-service': 'Connecting to the co-op service', service: 'Connected to the co-op service', looking: 'Looking for your friend\'s game', waiting: 'Not open yet: waiting for your friend to press Host (up to 45 s)', connected: 'Connected to your friend', loading: 'Getting the game' };
+  const NAMES = { 'looking-service': 'Connecting to the co-op service', service: 'Connected to the co-op service', looking: 'Looking for your friend\'s game', waiting: 'Not open yet: waiting for your friend to press Host (up to 45 s)', connected: 'Connected to your friend', relay: 'Your networks won\'t link directly: trying the relay instead', 'connected-relay': 'Connected to your friend through the relay (a little slower)', loading: 'Getting the game' };
   return new Promise(resolve => {
     const start = async () => {
       const code = inp.value.trim(); if (!code) return inp.focus();
@@ -5892,7 +6049,7 @@ function coopUi(rt, project, joinRoom) {
   const room = joinRoom || q.get('join');
   if (room) {
     pan.hidden = false; pan.innerHTML = '<p>Joining your friend\'s game… If it takes a while, your friend may still be on the title screen.</p>';
-    co.onStatus = s => { if (s === 'waiting') pan.innerHTML = '<p>Waiting for your friend\'s room to open… They need the game open with <b>👥 Co-op → Host a room</b> pressed. This keeps trying for about 45 seconds.</p>'; };
+    co.onStatus = s => { if (s === 'relay') pan.innerHTML = '<p>Your networks won\'t link directly, so this is going through the relay instead. It takes a few more seconds.</p>'; if (s === 'waiting') pan.innerHTML = '<p>Waiting for your friend\'s room to open… They need the game open with <b>👥 Co-op → Host a room</b> pressed. This keeps trying for about 45 seconds.</p>'; };
     co.join(room).then(() => { co.onStatus = null; pan.hidden = true; draw(); $('#c').focus(); })
       .catch(e => { co.onStatus = null; err = (e.message || String(e)) + ' You can still play on your own. Ask your friend to send the link again from their 👥 Co-op panel, with the game still open.'; co.leave(); draw(); pan.querySelector('h3').textContent = "Couldn't join"; });
   }
