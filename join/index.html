@@ -1352,8 +1352,8 @@ function start(canvas, project, opts = {}) {
   /* ---------- menu, shop ---------- */
   /* The menu (X, Esc, ☰): a column of round icon buttons beside the player, and a small paper panel that slides
      out from the chosen one (style-guide.md: "SAO meets stick man, simple"). */
-  const MENU_ALL = ['Items', 'Crafting', 'Equipment', 'Map', 'Options'];
-  const menuOptions = () => MENU_ALL.filter(o => o !== 'Crafting' || Object.keys(D.skills).length);
+  const MENU_ALL = ['Items', 'Crafting', 'Equipment', 'Map', 'Journal', 'Options'];
+  const menuOptions = () => MENU_ALL.filter(o => (o !== 'Crafting' || Object.keys(D.skills).length) && (o !== 'Journal' || Object.keys(S.chron).length));
   function openMenu() { push({ type: 'menu', sel: 0, options: menuOptions(), t: 0 }); }
   function openSkills() { const o = menuOptions(), u = push({ type: 'menu', sel: Math.max(0, o.indexOf('Crafting')), options: o, t: 0 }); u.sub = { kind: 'skills', sel: 0, t: 0 }; S.dots.Crafting = false; }
   function menuOpen(u, o) {
@@ -1363,6 +1363,7 @@ function start(canvas, project, opts = {}) {
     if (o === 'Equipment') u.sub = { kind: 'equip', sel: Math.max(0, ownedWeapons().indexOf(S.party[0] && S.party[0].weapon)), t: 0 };
     if (o === 'Options') u.sub = { kind: 'options', sel: 0, t: 0 };
     if (o === 'Map') { if (WG && S.map && S.map.world) { pop(u); S.showMap = true; } else flashMsg('There is no map of this place.'); }
+    if (o === 'Journal') { pop(u); journal(); }
   }
   const optionList = () => ['Save game', 'Load game', 'Sound: ' + (muted ? 'off' : 'on'), ...(GUIDE ? ['Hints: ' + (S.hintsOff ? 'off' : 'on')] : []), 'Close menu'];
   const skillList = () => Object.values(D.skills);
@@ -1463,7 +1464,8 @@ function start(canvas, project, opts = {}) {
     for (const p of S.party) if (p.weapon && D.items[p.weapon] && !S.inv[p.weapon]) give(p.weapon);   // start holding your weapon
     const st = at || G.start || {};
     const first = st.map || Object.keys(project.maps)[0];
-    loadMap(first, st.x || 0, st.y || 0);
+    const wl = st.x == null && project.maps[first] && project.maps[first].world;   // a generated world with no spot given: its landing spot
+    loadMap(first, wl ? null : st.x || 0, wl ? null : st.y || 0);
     emit('start');
     runAutos();
   }
@@ -1640,6 +1642,10 @@ function start(canvas, project, opts = {}) {
       if (k === 'ok' && u.t > 0.8) { pop(u); wakeUp(u.sp); }
     } else if (u.type === 'ending') {
       if (k === 'ok' && u.t > 1.2) { uiStack.length = 0; u.res(); title(); }
+    } else if (u.type === 'journal') {
+      if (k === 'up') u.top--; if (k === 'down') u.top++;
+      if (k === 'left') u.top -= u.vis || 10; if (k === 'right') u.top += u.vis || 10;
+      if (k === 'ok' || k === 'cancel') { pop(u); u.res(); }
     } else if (u.type === 'menu') {
       if (u.sub) return subKey(u, k);
       moveSel(u, k, u.options.length);
@@ -2561,6 +2567,8 @@ function start(canvas, project, opts = {}) {
   // the mouse wheel steps through the filled slots (wrapping round): a weapon is equipped, a placeable starts placing,
   // a seed is picked (its number key or a tap plants it)
   function onWheel(e) {
+    const top = uiStack[uiStack.length - 1];
+    if (top && top.type === 'journal' && e.deltaY) { e.preventDefault(); top.top += e.deltaY > 0 ? 3 : -3; return; }
     if (!S || !S.map || uiStack.length || S.busy || S.showMap || G.hotbar === false || !e.deltaY) return;
     fillHot(); const full = S.hot.map((id, i) => id ? i : -1).filter(i => i >= 0); if (!full.length) return;
     e.preventDefault();
@@ -2801,9 +2809,42 @@ function start(canvas, project, opts = {}) {
       for (const t of Object.values(T)) if (t.t < from - 1) t.t = from - 1;   // a long absence: only the last days count
       for (let d = from; d <= day; d++) for (const e of SL.tickAll(T, d, first.seed || 0, G.living)) if (e[2] !== 'grow' && e[2] !== 'house' && !(e[2] === 'build' && (e[3] === 'F' || e[3] === 'Y'))) chron(e[0], mapId, e[1], e[2], ...e.slice(3));
     }
+    renameFolk();
     const keys = Object.keys(S.chron); if (keys.length > LIVE.keepChron) for (const k of keys.sort((a, b) => parseFloat(a) - parseFloat(b)).slice(0, keys.length - LIVE.keepChron)) delete S.chron[k];
   }
   const townOf = vid => S.towns[S.mapId + '/' + vid] || null;
+  /* The journal: the chronicle in words, newest first (Menu → Journal for the whole world; a notice board's History for
+     just its village, with how it was founded at the end). Lines come from living.js chronText. */
+  function chronList(vid) {
+    const SL = SLiving(); if (!SL || !SL.chronText) return [];
+    const nameOf = (mapId, id) => { const t = S.towns[mapId + '/' + id]; return t ? t.name : (D.villages[id] && D.villages[id].name) || id; };
+    const keys = Object.keys(S.chron).map(k => [k, ...k.split('.').map(Number)]).sort((a, b) => (b[1] - a[1]) || (b[2] - a[2]));
+    const out = [], open = {};   // everyday comings and goings of one place within 10 days go in one line ("Days 529–534: 6 families left …")
+    for (const [k, day] of keys) {
+      const e = S.chron[k]; if (!e) continue;
+      if (vid && !(e[0] === S.mapId && (e[1] === vid || (e[2] === 'moved' && e[3] === vid)))) continue;
+      const often = e[2] === 'left' || e[2] === 'moved' || e[2] === 'abandon' || e[2] === 'hungry';
+      const gk = often ? e.slice(0, e[2] === 'moved' ? 4 : 3).join('|') : null, g = gk && open[gk];
+      if (g && g.day - day <= 10) { g.n++; g.from = day; continue; }
+      const o = { day, from: day, n: 1, e }; out.push(o); if (gk) open[gk] = o;
+    }
+    for (const o of out) { const e = o.e; o.text = SL.chronText(e[2], nameOf(e[0], e[1]), e.slice(3), id => nameOf(e[0], id), o.n); if (o.from !== o.day) o.days = o.from + '–' + o.day; delete o.e; }
+    for (let i = out.length - 1; i >= 0; i--) if (!out[i].text) out.splice(i, 1);
+    const T = vid && townOf(vid); if (T && T.fd) out.push({ day: null, text: T.fd });
+    return out;
+  }
+  function journal(vid) {
+    const T = vid && townOf(vid), V = vid && D.villages[vid], SL = SLiving();
+    const people = T && T.ppl ? T.ppl.map(p => (p.r === 'elder' ? 'Elder ' : '') + p.n + (p.r === 'elder' ? '' : ' (' + p.r + ')') + ', ' + SL.ageOf(p, today() | 0, G.living)).join(' · ') : '';
+    return new Promise(res => push({ type: 'journal', title: vid ? 'The history of ' + ((V && V.name) || (T && T.name) || vid) : 'Journal', sub: people, list: chronList(vid), top: 0, res }));
+  }
+  // the name a village's Elder or trader goes by now (a successor's, once the first has died)
+  function folkName(vid, role) {
+    const V = D.villages[vid] || {}, base = role === 'elder' ? (V.elder || 'Elder') : (V.trader || 'Trader'), T = townOf(vid);
+    const p = T && T.ppl && T.ppl.find(q => q.r === role); if (!p || !p.w) return base;
+    return role === 'elder' ? 'Elder ' + p.n : p.n + ((base.match(/\s+the\s+\w+$/) || [''])[0]);
+  }
+  function renameFolk() { for (const ev of S.events || []) if (ev.def && ev.def.folk && (ev.def.role === 'elder' || ev.def.role === 'trader')) ev.def.name = ev.name = folkName(ev.def.folk, ev.def.role); }
 
   // "villages": true (all of data/villages.json) or a list of their ids: where each goes is up to world.js.
   // Tiles a project doesn't have (older games) fall back to ones it does.
@@ -3311,8 +3352,8 @@ function start(canvas, project, opts = {}) {
       if (D.foundations.torch) [[-3, -3], [3, -3], [-3, 3], [3, 3], [-6, 0], [6, 0], [0, -6], [0, 6]].forEach(([dx, dy], i) => ev(Object.assign({ id: id('torch' + i), name: 'Torch', foundation: 'torch', pages: [{ commands: [] }] }, at(dx, dy))));
       ev(Object.assign({ id: id('board'), name: 'Notice board', img: 'assets/notice_board.png', solid: true, ch: '#', pages: [{ commands: [{ noticeBoard: v.id }] }] }, at(-2, -2)));
       (V.props || []).forEach((p, i) => ev(Object.assign({ id: id('prop' + i), name: p.name || 'Thing', img: p.img, ch: p.ch || '■', w: +p.w || 1, h: +p.h || 1, height: p.height, light: p.light, solid: p.solid !== false, pages: [{ commands: p.text ? [{ text: p.text }] : [] }] }, at(+p.x || 0, +p.y || 0))));
-      ev(Object.assign({ id: id('elder'), name: V.elder || 'Elder', figure: 'villager', folk: v.id, role: 'elder', pages: [{ commands: [{ elder: v.id }] }] }, at(-2, 2)));
-      ev(Object.assign({ id: id('trader'), name: V.trader || 'Trader', figure: 'villager', folk: v.id, role: 'trader', pages: [{ commands: [{ trader: v.id }] }] }, at(2, 2)));
+      ev(Object.assign({ id: id('elder'), name: folkName(v.id, 'elder'), figure: 'villager', folk: v.id, role: 'elder', pages: [{ commands: [{ elder: v.id }] }] }, at(-2, 2)));
+      ev(Object.assign({ id: id('trader'), name: folkName(v.id, 'trader'), figure: 'villager', folk: v.id, role: 'trader', pages: [{ commands: [{ trader: v.id }] }] }, at(2, 2)));
       [[-4, 4], [3, 5], [-5, -5]].slice(0, 2 + Math.floor(hashN(WG.seed + 1, v.x, v.y) * 2)).forEach(([dx, dy], i) =>
         ev(Object.assign({ id: id('folk' + i), name: 'Villager', figure: 'villager', folk: v.id, role: 'villager', wander: 2, scale: i === 2 ? 0.72 : 1, pages: [{ commands: [{ villager: v.id }] }] }, at(dx, dy))));
     }
@@ -3326,7 +3367,7 @@ function start(canvas, project, opts = {}) {
     feedAdd('rel:' + vid, n, V.name + (n > 0 ? ' likes you more' : ' likes you less'), 'note');
     const cross = t => (a < t) !== (b < t);
     let m = null;
-    if (cross(+VC.friend)) m = b >= VC.friend ? `${V.name}: "You're one of us." Go and see ${V.elder || 'the Elder'}.` : `${V.name} trusts you a little less.`;
+    if (cross(+VC.friend)) m = b >= VC.friend ? `${V.name}: "You're one of us." Go and see ${folkName(vid, 'elder')}.` : `${V.name} trusts you a little less.`;
     else if (cross(+VC.trust)) m = b >= VC.trust ? `${V.name} is warming to you.` : `${V.name} trusts you a little less.`;
     else if (cross(+VC.warm)) m = b >= VC.warm ? `${V.name} doesn't mind you any more.` : `${V.name} has turned its back on you.`;
     else if (cross(+VC.leave)) m = b < VC.leave ? `${V.name} wants you gone.` : `${V.name} will deal with you again.`;
@@ -3335,10 +3376,15 @@ function start(canvas, project, opts = {}) {
   }
   async function elderTalk(vid) {
     const V = D.villages[vid]; if (!V) return report('Elder: there is no village "' + vid + '" in data/villages.json.');
-    const nm = V.elder || 'Elder', s = rel(vid), gift = V.gift && D.items[V.gift] ? V.gift : null, giftN = Math.max(1, +VC.giftStack || 10);
+    const nm = folkName(vid, 'elder'), s = rel(vid), gift = V.gift && D.items[V.gift] ? V.gift : null, giftN = Math.max(1, +VC.giftStack || 10);
     if (s < VC.leave) return say(`You've hurt our people. Leave ${V.name}, and don't come back until you've made it right.`, nm);
+    const me = (townOf(vid) && (townOf(vid).ppl || []).find(q => q.r === 'elder')) || null;
+    if (S.vars['met:' + vid] && me && me.w && S.vars['elder:' + vid] !== me.n) {   // a new Elder since you were last here
+      S.vars['elder:' + vid] = me.n;
+      await say(`${me.w} is gone, and ${V.name} looks to me now.` + (me.f ? ` I'm ${me.w}'s eldest.` : '') + ' What we promised you still stands.', nm);
+    }
     if (!S.vars['met:' + vid]) {
-      S.vars['met:' + vid] = 1;
+      S.vars['met:' + vid] = 1; if (me) S.vars['elder:' + vid] = me.n;
       await say(`Welcome to ${V.name}, stranger. We're a ${V.kind || 'village'}, and we look after our own.\n\nWork for us and we'll come to trust you. The notice board by the well has jobs, the trader will deal with you` + (gift ? `, and if you have ${itemName(gift, 2).toLowerCase()} to spare, I'll gladly take them.` : '.'), nm);
     }
     const word = s >= VC.friend ? "You're one of us. Stay as long as you like." : s >= VC.trust ? "They're warming to you. Keep it up." : "They don't trust you yet. Give it time, and do good work.";
@@ -3354,7 +3400,7 @@ function start(canvas, project, opts = {}) {
   }
   async function teach(vid) {
     const V = D.villages[vid], T = V.teach || {};
-    await say('You have done right by us. Here: something only we know how to make.', V.elder || 'Elder');
+    await say('You have done right by us. Here: something only we know how to make.', folkName(vid, 'elder'));
     S.switches[learnKey(vid)] = true; refresh(); sfx('level');
     if (T.note) await note(T.note);
     const sk = T.skill && D.skills[T.skill];
@@ -3363,7 +3409,7 @@ function start(canvas, project, opts = {}) {
   }
   async function traderTalk(vid) {
     const V = D.villages[vid]; if (!V) return report('Trader: there is no village "' + vid + '" in data/villages.json.');
-    const nm = V.trader || 'Trader', s = rel(vid);
+    const nm = folkName(vid, 'trader'), s = rel(vid);
     if (s < VC.leave) return say("I don't trade with you. Go on, get out of here.", nm);
     const hi = s >= VC.friend ? 'Friend! What can I get you?' : s >= VC.warm ? 'Back again? What do you need?' : 'Buying or selling? Make it quick.';
     await shop(V.sells || [], { sell: V.buys || [], vid, title: nm, note: hi });
@@ -3434,7 +3480,9 @@ function start(canvas, project, opts = {}) {
       rows.push({ i, q, label });
     }
     const T = townOf(vid), SLv = SLiving(), size = T && SLv ? ` ${V.name} is ${'aeiou'.includes(SLv.STAGE[T.st][0]) ? 'an' : 'a'} ${SLv.STAGE[T.st]} of ${T.p}.` : '';
-    const pick = await choose([...rows.map(r => r.label), 'Leave'], `The ${V.name} notice board.${size} Work for the ${V.kind || 'village'}, paid in coin and trust.`);
+    const hist = T ? ['Read its history'] : [];
+    const pick = await choose([...rows.map(r => r.label), ...hist, 'Leave'], `The ${V.name} notice board.${size} Work for the ${V.kind || 'village'}, paid in coin and trust.`);
+    if (hist.length && pick === rows.length) return journal(vid);
     const r = rows[pick]; if (!r || !r.q) return;
     const q = r.q;
     if (q.bring) {
@@ -4471,7 +4519,7 @@ function start(canvas, project, opts = {}) {
   }
   // the menu: round icon buttons in a column beside the player; the chosen one's panel slides out next to it
   const MENU_HINT = TOUCH ? 'tap a button · ☰ close' : 'W/S choose · Click/Z open · Esc close';
-  const MENU_ICON = { Items: 'bag', Crafting: 'axe', Skills: 'axe', Equipment: 'sword', Map: 'map', Options: 'gear' };
+  const MENU_ICON = { Items: 'bag', Crafting: 'axe', Skills: 'axe', Equipment: 'sword', Map: 'map', Journal: 'book', Options: 'gear' };
   function drawMenu(u) {
     u.t = (u.t || 0) + 1 / 60; if (u.sub) u.sub.t = (u.sub.t || 0) + 1 / 60;
     const W = VW * cw, H = VH * chh, n = u.options.length, R = clamp(chh * 1.05, 14, 26), gap = R * 2.5;
@@ -4535,6 +4583,11 @@ function start(canvas, project, opts = {}) {
       ctx.moveTo(x - r * 0.5, y + r * 0.5); ctx.lineTo(x + r * 0.85, y - r * 0.85);
       ctx.moveTo(x - r * 0.75, y + r * 0.05); ctx.lineTo(x - r * 0.05, y + r * 0.75);
       ctx.moveTo(x - r * 0.5, y + r * 0.5); ctx.lineTo(x - r * 0.85, y + r * 0.85);
+    } else if (k === 'book') {   // an open book: two pages and a few lines of writing
+      ctx.moveTo(x, y - r * 0.6); ctx.quadraticCurveTo(x - r * 0.45, y - r * 0.85, x - r * 0.9, y - r * 0.6); ctx.lineTo(x - r * 0.9, y + r * 0.7);
+      ctx.quadraticCurveTo(x - r * 0.45, y + r * 0.45, x, y + r * 0.7); ctx.quadraticCurveTo(x + r * 0.45, y + r * 0.45, x + r * 0.9, y + r * 0.7);
+      ctx.lineTo(x + r * 0.9, y - r * 0.6); ctx.quadraticCurveTo(x + r * 0.45, y - r * 0.85, x, y - r * 0.6); ctx.lineTo(x, y + r * 0.7);
+      for (const s of [-1, 1]) for (const k2 of [-0.25, 0.05, 0.35]) { ctx.moveTo(x + s * r * 0.2, y + r * k2); ctx.lineTo(x + s * r * 0.7, y + r * k2); }
     } else if (k === 'map') {
       const P = [[-0.85, -0.6], [-0.28, -0.8], [0.28, -0.6], [0.85, -0.8], [0.85, 0.65], [0.28, 0.85], [-0.28, 0.65], [-0.85, 0.85]];
       P.forEach((q, i) => i ? ctx.lineTo(x + q[0] * r, y + q[1] * r) : ctx.moveTo(x + q[0] * r, y + q[1] * r)); ctx.closePath();
@@ -4678,6 +4731,20 @@ function start(canvas, project, opts = {}) {
       box(x, y, w, h);
       u.options.forEach((o, i) => { text(x + 2, y + 1 + i, (i === u.sel ? '▸ ' : '  ') + o, i === u.sel ? UI.acc : UI.ink); rowHit(u, x + 1, y + 1 + i, w - 2, () => { u.sel = i; uiKey(u, 'ok'); }); });
       hintRow(x, y + h - 2, w, (TOUCH ? '' : 'W/S · ') + ACT_OK + ': choose');
+    } else if (u.type === 'journal') {   // the chronicle, newest first: "Day 14: Greystone built a market."
+      const w = Math.min(VW, 60), h = Math.min(VH - 2, 24), x = Math.floor((VW - w) / 2), y = 1;
+      if (!u.rows) { u.rows = []; u.subRows = u.sub ? wrap(u.sub, w - 4).slice(0, 2) : []; for (const e of u.list) wrap((e.day == null ? 'Long ago: ' : e.days ? 'Days ' + e.days + ': ' : 'Day ' + e.day + ': ') + e.text, w - 6).forEach((l, i) => u.rows.push({ t: (i ? '  ' : '') + l, c: e.day == null ? UI.dim : UI.ink })); }
+      const sr = Math.max(1, u.subRows.length), y0 = y + 1 + sr, vis = h - 4 - sr;
+      u.vis = vis; u.top = clamp(u.top | 0, 0, Math.max(0, u.rows.length - vis));
+      box(x, y, w, h, u.title);
+      u.subRows.forEach((l, i) => text(x + 2, y + 1 + i, l, UI.dim));
+      if (!u.rows.length) text(x + 2, y0 + 1, 'Nothing written here yet.', UI.dim);
+      u.rows.slice(u.top, u.top + vis).forEach((r, i) => text(x + 2, y0 + i, r.t, r.c));
+      const more = u.rows.length > vis;
+      if (more) { rowHit(u, x + 1, y0, w - 2, () => { u.top -= vis; }); rowHit(u, x + 1, y0 + vis - 1, w - 2, () => { u.top += vis; });
+        text(x + w - 4, y0, u.top > 0 ? '▲' : ' ', UI.dim); text(x + w - 4, y0 + vis - 1, u.top + vis < u.rows.length ? '▼' : ' ', UI.dim); }
+      hintRow(x, y + h - 2, w, (more ? (TOUCH ? 'Tap ▲ ▼ · ' : 'W/S, wheel: scroll · ') : '') + ACT_OK + ': close');
+      rowHit(u, x + 1, y + h - 2, w - 2, () => uiKey(u, 'ok'));
     } else if (u.type === 'fallen') {   // the death note: what got you, how to avoid it, where you wake up
       u.t += 1 / 60;
       const lines = [u.why, '', ...wrap(u.tip, 40), '', u.where], w = Math.min(VW, 46), h = lines.length + 4, x = Math.floor((VW - w) / 2), y = Math.floor((VH - h) / 2);
@@ -4888,6 +4955,7 @@ function start(canvas, project, opts = {}) {
     for (const c of PROG) for (const k in (d[c] || {})) { S[c][k] = d[c][k]; if (coopBase) coopBase[c][k] = JSON.stringify(d[c][k]); }
     if (d.worlds && S.map && S.map.world && d.worlds[S.mapId] && !WGkey.startsWith(S.mapId + ':' + d.worlds[S.mapId].seed + ':' + d.worlds[S.mapId].size + ':')) { loadMap(S.mapId, S.px, S.py); return; }   // the host's world, not mine
     if (d.cut || d.built) applyWorld();
+    if (d.towns) renameFolk();
     refresh();
     // an enemy killed by someone else while I'm on another map: hide it when I get there (setupEnemy checks S.killed)
   }
@@ -5133,7 +5201,7 @@ function start(canvas, project, opts = {}) {
     stop() { coopApi.leave(); stopped = true; cancelAnimationFrame(raf); target.removeEventListener('keydown', onKey); target.removeEventListener('keyup', onKeyUp); for (const t of ['mousemove', 'mousedown', 'mouseup']) canvas.removeEventListener(t, onMouse); canvas.removeEventListener('contextmenu', noMenu); canvas.removeEventListener('pointerdown', onHotTap); canvas.removeEventListener('wheel', onWheel); window.removeEventListener('mouseup', mouseUp); },
     coop: coopApi,
     get state() { return S; }, get ui() { return uiStack.map(u => u.type); }, get hot() { return S ? S.hot.slice() : []; }, get hotRects() { return hotRects; }, fitH, mipOf, get uiStack() { return uiStack; }, inkHints: () => lastInk.filter(d => d.k === 'h' || d.k === 'n').map(d => d.s), uiHitList: () => uiHits.map(h => ({ x: h.x, y: h.y, w: h.w, h: h.h })),
-    menuButtons: () => { const u = uiStack.find(q => q.type === 'menu'); return u && u.btns ? u.btns : []; }, renderNow: () => render(0), clarity: () => ({ feed: feed.map(feedText), notices: notices.map(n => n.title + (n.body ? ' / ' + n.body : '')), place: placeName && placeName.name, dots: Object.assign({}, S.dots), guide: S.guide && { i: S.guide.i, done: S.guide.done, idle: S.guide.idle, text: GUIDE && (GUIDE.goals[S.guide.i] || {}).text, off: S.hintsOff }, guideRect, top: uiStack.length ? uiStack[uiStack.length - 1].type : null, fallen: (uiStack.find(u => u.type === 'fallen') || null), verb: (() => { const e = nearestAction(true); return e ? evVerb(e) : null; })() }), skipGuide: () => { S.hintsOff = true; }, living: () => ({ day: +S.vars.day || 0, towns: S.towns, chron: S.chron }), livingDay: d => livingDay(d), villageData: id => { const V = D.villages[id]; return V ? { name: V.name, elder: V.elder, copyOf: V.copyOf || null, note: V.teach && V.teach.note || null } : null; }, bigWorld: () => !WG ? { drawing: !!drawing } : { size: WG.size, exploredXY: null, ms: Math.round(worldMs), chunks: chunksDone.size, places: [...placesUp.keys()], explored: exploredShare(), exploredAt: explored(Math.round(S.fx), Math.round(S.fy)), drawing: !!drawing, deep: deepHere, rows: S.layers[0] && S.layers[0].grid.length, rowsKept: S.layers[0].grid.filter(r => r !== NO_ROW).length }, zoneAt: (x, y) => zoneAt(x, y), solidAt: (x, y) => solidAt(x, y), exploredAt: (x, y) => explored(x, y), placeName: () => placeName && placeName.name, erasing: () => S.events.filter(e => e.en && e.en.dead && !e.en.gone && e.rig).map(e => ({ id: e.id, t: e.en.t, e: eraseOf(e.en.t, e.rig), die: Stick.animLength(e.rig, 'die') })), playerErase: () => S.cb.dead ? eraseOf(S.cb.t, playerRig()) : 0, gatherInfo: () => S.gather && { anim: S.gather.anim, left: S.gather.left, hits: S.gather.hits, key: S.gather.key, gear: S.gather.gear }, dmg: () => S.dmg, bodyHalf: id => { const e = S.events.find(e => e.id === id); return e ? bodyHalf(e) : null; }, swingTarget: () => { const e = swingTarget(); return e && e.id; }, hiCount: () => { let n = 0; for (const k in IMGS) if (IMGS[k]._hi && Object.keys(IMGS[k]._hi).length) n++; return n; }, speech: () => { const u = uiStack[uiStack.length - 1]; return u && (u.type === 'msg' || u.type === 'choice') ? { type: u.type, bubble: !!u.brect, who: u.ev && u.ev.id, rect: u.brect || null } : null; }, idleGuide: s => { if (S.guide) S.guide.idle = s; }, worldGen: () => WG, flashText: () => flash && flash.t, spawnEnemy: (id, x, y) => { const ev = addSwarmEnemy('test' + Math.random().toString(36).slice(2, 7), id, x, y); ev.def.swarm = false; return ev.id; }, villages: () => (WG && WG.villages || []).map(v => Object.assign({}, v, { rel: rel(v.id) })), relOf: vid => rel(vid), relAdd: (vid, n) => relAdd(vid, n), paperInfo: () => ({ chunks: paper.size, built: paperBuilt }), screenOf: (x, y) => { const p = proj(x + 0.5, y + 0.5); return p && { x: p.x, y: p.y, w: VW * cw, h: VH * chh }; }, get mipCount() { let n = 0; for (const k in IMGS) if (IMGS[k]._mips && IMGS[k]._mips.length > 1) n++; return n; }, get hasSkills() { return Object.keys(D.skills).length > 0; }, get weaponCount() { return S ? Object.keys(S.inv).filter(id => S.inv[id] > 0 && D.items[id] && WCLASS[D.items[id].weapon]).length : 0; }, cellSize: () => ({ cw, chh }), view: { w: VW, h: VH }
+    menuButtons: () => { const u = uiStack.find(q => q.type === 'menu'); return u && u.btns ? u.btns : []; }, renderNow: () => render(0), clarity: () => ({ feed: feed.map(feedText), notices: notices.map(n => n.title + (n.body ? ' / ' + n.body : '')), place: placeName && placeName.name, dots: Object.assign({}, S.dots), guide: S.guide && { i: S.guide.i, done: S.guide.done, idle: S.guide.idle, text: GUIDE && (GUIDE.goals[S.guide.i] || {}).text, off: S.hintsOff }, guideRect, top: uiStack.length ? uiStack[uiStack.length - 1].type : null, fallen: (uiStack.find(u => u.type === 'fallen') || null), verb: (() => { const e = nearestAction(true); return e ? evVerb(e) : null; })() }), skipGuide: () => { S.hintsOff = true; }, living: () => ({ day: +S.vars.day || 0, towns: S.towns, chron: S.chron }), livingDay: d => livingDay(d), folkName: (vid, r) => folkName(vid, r), journalRows: () => { const u = uiStack[uiStack.length - 1]; return u && u.type === 'journal' ? { title: u.title, sub: u.sub, rows: (u.rows || []).map(r => r.t), list: u.list } : null; }, villageData: id => { const V = D.villages[id]; return V ? { name: V.name, elder: V.elder, copyOf: V.copyOf || null, note: V.teach && V.teach.note || null } : null; }, bigWorld: () => !WG ? { drawing: !!drawing } : { size: WG.size, exploredXY: null, ms: Math.round(worldMs), chunks: chunksDone.size, places: [...placesUp.keys()], explored: exploredShare(), exploredAt: explored(Math.round(S.fx), Math.round(S.fy)), drawing: !!drawing, deep: deepHere, rows: S.layers[0] && S.layers[0].grid.length, rowsKept: S.layers[0].grid.filter(r => r !== NO_ROW).length }, zoneAt: (x, y) => zoneAt(x, y), solidAt: (x, y) => solidAt(x, y), exploredAt: (x, y) => explored(x, y), placeName: () => placeName && placeName.name, erasing: () => S.events.filter(e => e.en && e.en.dead && !e.en.gone && e.rig).map(e => ({ id: e.id, t: e.en.t, e: eraseOf(e.en.t, e.rig), die: Stick.animLength(e.rig, 'die') })), playerErase: () => S.cb.dead ? eraseOf(S.cb.t, playerRig()) : 0, gatherInfo: () => S.gather && { anim: S.gather.anim, left: S.gather.left, hits: S.gather.hits, key: S.gather.key, gear: S.gather.gear }, dmg: () => S.dmg, bodyHalf: id => { const e = S.events.find(e => e.id === id); return e ? bodyHalf(e) : null; }, swingTarget: () => { const e = swingTarget(); return e && e.id; }, hiCount: () => { let n = 0; for (const k in IMGS) if (IMGS[k]._hi && Object.keys(IMGS[k]._hi).length) n++; return n; }, speech: () => { const u = uiStack[uiStack.length - 1]; return u && (u.type === 'msg' || u.type === 'choice') ? { type: u.type, bubble: !!u.brect, who: u.ev && u.ev.id, rect: u.brect || null } : null; }, idleGuide: s => { if (S.guide) S.guide.idle = s; }, worldGen: () => WG, flashText: () => flash && flash.t, spawnEnemy: (id, x, y) => { const ev = addSwarmEnemy('test' + Math.random().toString(36).slice(2, 7), id, x, y); ev.def.swarm = false; return ev.id; }, villages: () => (WG && WG.villages || []).map(v => Object.assign({}, v, { rel: rel(v.id) })), relOf: vid => rel(vid), relAdd: (vid, n) => relAdd(vid, n), paperInfo: () => ({ chunks: paper.size, built: paperBuilt }), screenOf: (x, y) => { const p = proj(x + 0.5, y + 0.5); return p && { x: p.x, y: p.y, w: VW * cw, h: VH * chh }; }, get mipCount() { let n = 0; for (const k in IMGS) if (IMGS[k]._mips && IMGS[k]._mips.length > 1) n++; return n; }, get hasSkills() { return Object.keys(D.skills).length > 0; }, get weaponCount() { return S ? Object.keys(S.inv).filter(id => S.inv[id] > 0 && D.items[id] && WCLASS[D.items[id].weapon]).length : 0; }, cellSize: () => ({ cw, chh }), view: { w: VW, h: VH }
   };
 }
 root.GWRuntime = { start, FONT };
@@ -5709,7 +5777,9 @@ root.GWRuntime = { start, FONT };
      L   the land round it: {food, wood, stone, fish} shares 0–1, from the world plan, and cap (most people it can feed)
      tp  temperament: welcoming | wary | proud | greedy        ap appetite: grows | small | hoards
      fd  founding line ("Founded by Hedda Pine, who followed the river south.")
-     ppl named people: [{n: name, r: role (elder|trader|craft), b: born (game day, negative = before day 0)}]
+     ppl named people: [{n: name, r: role (elder|trader|craft), b: born (game day, negative = before day 0),
+         w: who held the role before (a successor), f: 1 if they're family}]; they age a year every yearDays and die
+         old (agePeople), and a successor takes the role
      hu  days of hunger in a row        t day of its last tick
    Events come back from tickAll as [day, id, code, …]: the chronicle keeps them (codes in CODES).          */
 (function () {
@@ -5727,7 +5797,9 @@ root.GWRuntime = { start, FONT };
     floor: 3,                   // a settlement never shrinks below this by people leaving (it struggles, it doesn't vanish)
     maxStock: 30,               // food, wood and stone are capped at this many days' worth per person
     ruinDays: 30,               // an empty house falls into ruin after this many days
-    buildEvery: 3               // days between new buildings (besides houses), when there's surplus to pay for them
+    buildEvery: 3,              // days between new buildings (besides houses), when there's surplus to pay for them
+    oldAge: 55,                 // named people may die from this age: about 1 in 25 a year at 60, 1 in 5 at 75, most by 90
+    family: 0.67                // how often the successor is family (the old one's eldest)
   };
   const TEMPERS = ['welcoming', 'wary', 'proud', 'greedy'], APPETITES = ['grows', 'small', 'hoards'];
   const FIRST = ['Hedda', 'Oswin', 'Marta', 'Bede', 'Ilse', 'Garth', 'Wenna', 'Tam', 'Agna', 'Rolf', 'Sefa', 'Corin', 'Dagny', 'Eamon', 'Frida', 'Ivo', 'Lisbet', 'Mags', 'Ned', 'Ottilie', 'Piers', 'Runa', 'Sig', 'Thea'];
@@ -5781,7 +5853,7 @@ root.GWRuntime = { start, FONT };
   // where a settlement sits sets how it grows and its landmark (docs/living-world.md 2b)
   const SETTINGS = ['lakeside', 'coastal', 'river', 'hilltop', 'forest', 'grassland'];
   // chronicle event codes: [day, id, code, ...data]
-  const CODES = { found: 'founded', grow: 'grew', house: 'house', hungry: 'hungry', left: 'left', moved: 'moved', abandon: 'abandon', stage: 'stage', build: 'build' };
+  const CODES = { found: 'founded', grow: 'grew', house: 'house', hungry: 'hungry', left: 'left', moved: 'moved', abandon: 'abandon', stage: 'stage', build: 'build', died: 'died' };
 
   function hash(s, x, y) {
     let h = (s | 0) ^ Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
@@ -5915,6 +5987,7 @@ root.GWRuntime = { start, FONT };
       if (nb && t.w >= nb.w + p && t.s >= nb.s + p * 0.5) { t.w -= nb.w; t.s -= nb.s; t.b = (t.b || '') + nb.c; t.bt = day; ev.push(nb.c === 'L' ? [day, t.id, 'build', 'L', landmarkOf(t).name] : [day, t.id, 'build', nb.c]); }
       const mx = Math.max(1, t.p) * C.maxStock; t.f = Math.min(t.f, mx); t.w = Math.min(t.w, mx); t.s = Math.min(t.s, mx);
       const st = stageOf(t.p, C); if (st !== t.st) { ev.push([day, t.id, 'stage', st, t.st]); t.st = st; }
+      agePeople(t, day, C, r, ev);
     }
     // 4. people move: from a struggling place to the best-off one nearby with room (or they leave the land)
     for (const from of leaving) {
@@ -5929,6 +6002,50 @@ root.GWRuntime = { start, FONT };
     }
     return ev;
   }
+  /* Named people grow old. From oldAge a person may die, a little likelier each year; a successor takes the role:
+     family (family) times in a hundred (the old one's eldest, with the same family name), otherwise someone else from the
+     settlement. The Elder's and the trader's names are one word (the game's villagers.json names them), so theirs are too.
+     Event: [day, id, 'died', role, name, age, successor, family 1/0]. */
+  function agePeople(t, day, C, r, ev) {
+    const ppl = t.ppl || [];
+    for (let i = 0; i < ppl.length; i++) {
+      const q = ppl[i], age = (day - q.b) / C.yearDays;
+      if (age < C.oldAge) continue;
+      const yearly = Math.min(0.75, 0.04 * Math.pow(1.11, age - 60));
+      if (r(30 + i) >= yearly / C.yearDays) continue;
+      const fam = r(40 + i) < C.family, words = String(q.n).split(' '), one = words.length < 2;
+      let first = pick(FIRST, r(50 + i)); if (first === words[0]) first = FIRST[(FIRST.indexOf(first) + 1) % FIRST.length];
+      const n = one ? first : first + ' ' + (fam ? words.slice(1).join(' ') : pick(LAST, r(60 + i)));
+      const yrs = fam ? clamp(age - 22 - r(70 + i) * 14, 20, 60) : 28 + r(70 + i) * 26;
+      ppl[i] = Object.assign({ n, r: q.r, b: day - Math.round(yrs * C.yearDays), w: q.n }, fam ? { f: 1 } : {});
+      ev.push([day, t.id, 'died', q.r, q.n, Math.floor(age), n, fam ? 1 : 0]);
+    }
+  }
+  /* The chronicle in words: one short line for an event (code and its data, as tickAll gives them after the day and id).
+     name is the settlement's name; nameOf(id) names another one (for people moving). Returns '' for ones not worth a
+     line (growth, new houses). n > 1: the same thing n times over a few days, in one line. */
+  const ROLE = { elder: 'Elder', trader: 'trader' };
+  function chronText(code, name, d, nameOf = id => id, n = 1) {
+    d = d || [];
+    if (n > 1 && code === 'hungry') return name + ' went hungry, again and again.';
+    if (n > 1 && code === 'left') return n + ' families left ' + name + ' for the wilds.';
+    if (n > 1 && code === 'moved') return n + ' families left ' + name + ' for ' + nameOf(d[0]) + '.';
+    if (n > 1 && code === 'abandon') return n + ' houses in ' + name + ' stand empty.';
+    if (code === 'world') return 'You came to a land of ' + d[0] + ' settlement' + (d[0] === 1 ? '' : 's') + '.';
+    if (code === 'hungry') return name + ' went hungry.';
+    if (code === 'left') return 'A family left ' + name + ' for the wilds.';
+    if (code === 'moved') return 'A family left ' + name + ' for ' + nameOf(d[0]) + '.';
+    if (code === 'abandon') return 'A house in ' + name + ' stands empty.';
+    if (code === 'stage') return d[0] > d[1] ? name + ' grew into ' + (d[0] === 4 ? 'a city' : 'a ' + STAGE[d[0]]) + '.' : name + ' shrank to a ' + STAGE[d[0]] + '.';
+    if (code === 'build') return d[0] === 'L' ? name + ' finished ' + d[1] + '.' : BUILD_NAME[d[0]] ? name + ' built ' + BUILD_NAME[d[0]] + '.' : '';
+    if (code === 'died') {
+      const [role, who, age, next, fam] = d, short = String(who).split(' ')[0];
+      const dead = role === 'elder' ? 'Elder ' + who + ' of ' + name : who + ', the ' + (ROLE[role] || role) + ' of ' + name + ',';
+      const heir = next + (fam ? ', ' + short + '\'s eldest,' : '');
+      return dead + ' died at ' + age + '. ' + heir + (role === 'elder' ? ' is Elder now.' : role === 'trader' ? ' keeps the trade going.' : ' takes on the work.');
+    }
+    return '';
+  }
   // what stands in a settlement on a day (the runtime lays it out): houses lived in, empty houses (newest first) and
   // ruins, and what it built with its surplus (fields, the workshop, the market, its walls)
   // the walls: 0 none, 1 a palisade, 2 stone walls, 3 stone walls with a second ring and a great gate
@@ -5939,12 +6056,12 @@ root.GWRuntime = { start, FONT };
     const b = t.b != null ? t.b : startBuilds(t), n = c => b.split(c).length - 1;
     return { houses: t.h, old, ruins: ad.length - old, fields: n('F'), yards: n('Y'), jetties: n('D'), terraces: n('E'), landmark: n('L') ? landmarkOf(t).k : null, set: t.set || 'grassland', craft: n('C') > 0, market: n('M') > 0, walls: wallsOf(t) };
   }
-  // the named people's ages on a day (step 3 makes them age, die and be succeeded)
+  // the named people's ages on a day
   const ageOf = (person, day, cfg) => Math.floor((day - person.b) / cfgOf(cfg).yearDays);
   // a line about a settlement, for debug views
   const summary = t => `${t.name}: ${t.set || ''} ${STAGE[t.st]} of ${t.p}${t.cc ? ' (could be a city)' : ''}, food ${Math.round(t.f)}, wood ${Math.round(t.w)}, stone ${Math.round(t.s)}, safety ${Math.round(t.sa)}, mood ${Math.round(t.m)}, houses ${t.h}${t.ab ? ' (+' + t.ab + ' empty)' : ''}`;
 
-  const api = { DEFAULTS, STAGE, SETTINGS, upgrade, TEMPERS, APPETITES, CODES, create, tickAll, buildings, BUILDS, BUILD_NAME, buildsFor, landmarkOf, LANDMARKS, landAt, ageOf, summary, stageOf: (p, c) => stageOf(p, cfgOf(c)) };
+  const api = { DEFAULTS, STAGE, SETTINGS, upgrade, TEMPERS, APPETITES, CODES, create, tickAll, buildings, BUILDS, BUILD_NAME, buildsFor, landmarkOf, LANDMARKS, landAt, ageOf, summary, chronText, agePeople, stageOf: (p, c) => stageOf(p, cfgOf(c)) };
   if (typeof window !== 'undefined') window.StickLiving = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();
