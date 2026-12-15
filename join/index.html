@@ -718,6 +718,11 @@ async function fetchGame(room, onStatus = () => {}) {
 root.StickNet = {
   open(o) { return (o.local || (o.join && o.join.startsWith('local-'))) ? openLocal(o) : openPeer(o); },
   fetchGame,
+  // a typed code that can't be a room: the wrong length, or letters codes never use (O 0 I L 1). null if it could be one.
+  badCode: code => { const c = String(code || '').trim(); if (/^local-/i.test(c)) return null; const s = c.replace(/^sw-/i, '').replace(/[\s-]/g, '');
+    if (/[oO0iIlL1]/.test(s)) return 'That code can\'t be right: codes never use O, 0, I, L or 1. Check it with your friend (it looks like ' + s.toUpperCase() + ').';
+    if (!/^[a-zA-Z0-9]{6}$/.test(s)) return 'That code can\'t be right: codes are 6 letters and numbers (you typed ' + s.length + '). Check it with your friend.';
+    return null; },
   codeOf: room => (String(room || '').startsWith('sw-') ? room.slice(3).toUpperCase() : String(room || '')),
   roomOf: code => { const c = String(code || '').trim(); if (/^local-/i.test(c)) return c.toLowerCase(); return 'sw-' + c.replace(/^sw-/i, '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
 };
@@ -5826,6 +5831,11 @@ function joinScreen() {
     const start = async () => {
       const code = inp.value.trim(); if (!code) return inp.focus();
       go.disabled = true; steps.innerHTML = '';
+      const bad = StickNet.badCode(code);   // a code that can't be anyone's: say so now, not after 45 s of waiting
+      if (bad) { const li = document.createElement('li'); li.className = 'bad'; li.textContent = bad; steps.appendChild(li); go.disabled = false; inp.focus(); inp.select(); return; }
+      const shown = StickNet.codeOf(StickNet.roomOf(code));
+      NAMES.looking = 'Looking for your friend\'s game (code ' + shown + ')';
+      NAMES.waiting = 'No room with code ' + shown + ' is open yet. Your friend needs the game open with 👥 Co-op → Host a room. Still trying (up to 45 s)';
       const line = (k, d) => {
         const last = steps.lastElementChild;
         if (last && last.dataset.k === k) { if (k === 'loading') last.textContent = NAMES.loading + ' ' + Math.round(d * 100) + '%'; return; }
